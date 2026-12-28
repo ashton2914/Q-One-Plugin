@@ -1,0 +1,16 @@
+{
+  "servers": {
+    "qone-plugin": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/ashton2914/Q-One-Plugin",
+        "qone-plugin"
+      ],
+      "env": {
+        "QONE_MCP_URL": "http://127.0.0.1:47891/mcp"
+      }
+    }
+  }
+}

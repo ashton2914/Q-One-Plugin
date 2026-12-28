@@ -1,0 +1,6 @@
+[mcp_servers.qone-plugin]
+command = "uvx"
+args = ["--from", "git+https://github.com/ashton2914/Q-One-Plugin", "qone-plugin"]
+
+[mcp_servers.qone-plugin.env]
+QONE_MCP_URL = "http://127.0.0.1:47891/mcp"
