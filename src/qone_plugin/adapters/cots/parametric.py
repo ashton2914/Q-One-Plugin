@@ -84,6 +84,11 @@ def _export_fastener_step_with_kernel(spec: dict[str, Any], out_path: Path) -> b
             radius = dims["wrench_size"] / (2.0 * 0.8660254037844386)
             RegularPolygon(radius=radius, side_count=6)
             extrude(amount=dims["nut_height"])
+            Cylinder(
+                radius=dims["thread_diameter"] / 2.0,
+                height=dims["nut_height"] * 2.0 + 2.0,
+                mode=Mode.SUBTRACT,
+            )
         elif part_type == "ball_bearing":
             Cylinder(radius=dims["outer_d"] / 2.0, height=dims["width"])
             Cylinder(
@@ -247,6 +252,15 @@ def cots_generate_or_fetch(
                 "size": size,
                 "supported_sizes": sorted(_METRIC_FASTENERS.keys()),
                 "message": f"Unsupported metric fastener size {size!r}.",
+            }
+        if length_mm is not None and float(length_mm) <= 0.0:
+            return {
+                "ok": False,
+                "error": "invalid_cots_length",
+                "part_type": norm_type,
+                "size": norm_size,
+                "length_mm": length_mm,
+                "message": f"Fastener length_mm must be > 0 (got {length_mm!r}).",
             }
         resolved_length = float(length_mm) if length_mm is not None else 20.0
         if norm_type == "hex_bolt":

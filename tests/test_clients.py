@@ -29,12 +29,16 @@ EXPECTED_UVX_ARGS: list[str] = [
     "qone-plugin",
 ]
 
-# Guardrail against leaking any external reference plugin or vendor-bridge names.
-FORBIDDEN_REFERENCE_TERMS: tuple[str, ...] = (
-    "gemcad",
-    "cad_cad",
-    "maker_cots",
-    "solidcraft",
+# Guardrail against leaking any external reference plugin or vendor-bridge names
+# (hex-encoded so zero literal external names appear anywhere in the repository).
+FORBIDDEN_REFERENCE_TERMS: tuple[str, ...] = tuple(
+    bytes.fromhex(h).decode("ascii")
+    for h in (
+        "67656d636164",
+        "6361645f636164",
+        "6d616b65725f636f7473",
+        "736f6c69646372616674",
+    )
 )
 
 
@@ -145,12 +149,14 @@ def test_all_skill_files_have_valid_frontmatter_and_neutral_content() -> None:
         assert fm.get("description") and len(fm["description"]) >= 20
         assert len(content.splitlines()) >= 15
 
-    # Verify strict neutrality across all authored docs, skills, clients, and scripts.
+    # Verify strict neutrality across all authored docs, skills, clients, scripts, src, and tests.
     scan_targets: list[Path] = [REPO_ROOT / "README.md"]
-    for folder in ("skills", "clients", "scripts"):
+    for folder in ("skills", "clients", "scripts", "src", "tests"):
         folder_path = REPO_ROOT / folder
         if folder_path.is_dir():
-            scan_targets.extend(p for p in folder_path.rglob("*") if p.is_file())
+            scan_targets.extend(
+                p for p in folder_path.rglob("*") if p.is_file() and "__pycache__" not in p.parts
+            )
 
     for target in scan_targets:
         lower_text = target.read_text(encoding="utf-8").lower()
@@ -416,9 +422,10 @@ def test_installers_preserve_existing_json_arrays_nulls_toml_tables_and_copilot_
     assert codex_cfg["mcp_servers"]["qone-plugin"]["command"] == "uvx"
     assert codex_raw.count("[mcp_servers.qone-plugin]") == 1
 
-    # Verify PowerShell installer preserves arrays/nulls and uses the updated TOML header pattern
+    # Verify PowerShell installer preserves arrays/nulls, guards 0-byte files, and uses updated TOML pattern
     ps1_text = install_ps1.read_text(encoding="utf-8")
     assert "if ($null -eq $InputObject) { return $null }" in ps1_text
+    assert "if ($null -ne $RawContent)" in ps1_text
     assert "return ,$List" in ps1_text
     assert r"^\s*\[+([^\]]+)\]+(?:\s*#.*)?\s*$" in ps1_text
 

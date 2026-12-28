@@ -4,7 +4,7 @@ Use the `qone-plugin` MCP server and its single-source skills when authoring, in
 
 ## Available Skills
 
-- `qone-draft-authoring`: Core Q-One Desktop Draft lifecycle (`list_projects`, `list_drafts`, `create_draft_drawing`, `write_draft_source`, `update_draft_model3d`, `update_draft_drawing2d`, `capture_draft_viewport`), read-only `qone_query_model_db` inspection/diffing, and `qone_check_step` validation.
+- `qone-draft-authoring`: Core Q-One Desktop Draft lifecycle (`list_open_projects`, `list_drafts`, `create_draft_drawing`, `write_draft_source`, `update_draft_model3d`, `update_draft_drawing2d`, `capture_draft_viewport`), read-only `qone_query_model_db` inspection/diffing, and `qone_check_step` validation.
 - `qone-mcad-opensource`: Parametric 3D B-Rep modeling and 2D orthographic PDF/DXF drawing generation via `exec_cad_script`, `generate_2d_drawing`, and `setup_opensource_env`.
 - `qone-cots`: Parametric ISO/DIN fasteners and bearings plus local COTS STEP library lookup via `cots_generate_or_fetch`.
 - `qone-mcad-commercial`: Commercial MCAD bridge status and session handoffs (`solidworks`, `nx`, `creo`, `onshape`, `autodesk`) via `mcad_commercial_status` and `mcad_commercial_session`.

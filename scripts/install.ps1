@@ -115,7 +115,8 @@ function Merge-JsonServer {
 
     $Data = [ordered]@{}
     if (Test-Path $TargetFile) {
-        $Raw = (Get-Content -Path $TargetFile -Raw -Encoding UTF8).Trim()
+        $RawContent = Get-Content -Path $TargetFile -Raw -Encoding UTF8
+        $Raw = if ($null -ne $RawContent) { $RawContent.Trim() } else { "" }
         if ($Raw) {
             $Parsed = ConvertTo-Hashtable ($Raw | ConvertFrom-Json)
             if ($null -ne $Parsed) {
@@ -151,7 +152,8 @@ function Upsert-CopilotInstructions {
     $Block = "$BeginMarker`n$SrcContent`n$EndMarker"
 
     if (Test-Path $TargetFile) {
-        $Existing = Get-Content -Path $TargetFile -Raw -Encoding UTF8
+        $ExistingRaw = Get-Content -Path $TargetFile -Raw -Encoding UTF8
+        $Existing = if ($null -ne $ExistingRaw) { $ExistingRaw } else { "" }
         $Pattern = [regex]::Escape($BeginMarker) + ".*?" + [regex]::Escape($EndMarker)
         if ([regex]::IsMatch($Existing, $Pattern, [System.Text.RegularExpressions.RegexOptions]::Singleline)) {
             $Updated = [regex]::Replace($Existing, $Pattern, $Block, [System.Text.RegularExpressions.RegexOptions]::Singleline).TrimEnd() + "`n"

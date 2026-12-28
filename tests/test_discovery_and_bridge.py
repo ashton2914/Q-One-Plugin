@@ -45,7 +45,7 @@ def test_qone_bridge_sends_jsonrpc_with_optional_bearer_token(tmp_path: Path) ->
         headers = {k.lower(): v for k, v in request.headers.items()}
         captured_requests.append((headers, body))
         tool_name = body["params"]["name"]
-        if tool_name == "list_projects":
+        if tool_name == "list_open_projects":
             payload = {"projects": [{"projectId": "p1", "name": "Demo"}]}
         elif tool_name == "list_drafts":
             payload = {"drafts": [{"drawingId": "d1", "version": "Draft A"}]}
@@ -74,7 +74,7 @@ def test_qone_bridge_sends_jsonrpc_with_optional_bearer_token(tmp_path: Path) ->
             api_key="secret-token-123",
             http_client=client,
         )
-        projects = bridge_with_auth.list_projects()
+        projects = bridge_with_auth.list_open_projects()
         assert projects["ok"] is True
         assert projects["data"]["projects"][0]["projectId"] == "p1"
 
@@ -82,12 +82,15 @@ def test_qone_bridge_sends_jsonrpc_with_optional_bearer_token(tmp_path: Path) ->
         step_file.write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
         pdf_file = tmp_path / "part.pdf"
         pdf_file.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        dxf_file = tmp_path / "part.dxf"
+        dxf_file.write_text("0\nSECTION\n0\nEOF\n", encoding="utf-8")
 
         sync_res = bridge_with_auth.sync_sources_and_push_model(
             drawing_id="d1",
             sources=[{"path": "src/part.py", "kind": "python-build123d", "content": "x = 1"}],
             step_path=str(step_file),
             pdf_path=str(pdf_file),
+            dxf_path=str(dxf_file),
             summary="Initial bracket",
         )
         assert sync_res["ok"] is True
@@ -104,16 +107,27 @@ def test_qone_bridge_sends_jsonrpc_with_optional_bearer_token(tmp_path: Path) ->
         drafts = bridge_no_auth.list_drafts()
         assert drafts["ok"] is True
 
-        created = bridge_no_auth.create_draft(version="Draft B", adapter_id="mcad_opensource")
+        created = bridge_no_auth.create_draft(
+            part_id="part-1",
+            version="Draft B",
+            adapter_id="mcad_opensource",
+        )
         assert created["ok"] is True
         assert created["data"]["drawingId"] == "d-new"
 
-    # Verify JSON-RPC 2.0 envelope and Bearer token behavior
+    # Verify JSON-RPC 2.0 envelope, Bearer token, and exact camelCase keys
     first_headers, first_body = captured_requests[0]
     assert first_headers["authorization"] == "Bearer secret-token-123"
     assert first_body["jsonrpc"] == "2.0"
     assert first_body["method"] == "tools/call"
-    assert first_body["params"]["name"] == "list_projects"
+    assert first_body["params"]["name"] == "list_open_projects"
+
+    by_tool = {body["params"]["name"]: body["params"]["arguments"] for _, body in captured_requests}
+    assert set(("drawingId", "path", "kind", "content")) <= set(by_tool["write_draft_source"].keys())
+    assert set(("drawingId", "filePath", "actor")) <= set(by_tool["update_draft_model3d"].keys())
+    assert set(("drawingId", "pdfPath", "dxfPath", "actor")) <= set(by_tool["update_draft_drawing2d"].keys())
+    assert set(("drawingId", "mode")) <= set(by_tool["capture_draft_viewport"].keys())
+    assert set(("partId", "version", "adapterId", "actor")) <= set(by_tool["create_draft_drawing"].keys())
 
     last_headers, _ = captured_requests[-1]
     assert "authorization" not in last_headers

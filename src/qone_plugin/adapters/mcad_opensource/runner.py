@@ -227,7 +227,18 @@ def exec_cad_script(
     step_check: dict[str, Any] | None = None
     model_db_indexed: dict[str, Any] | None = None
     resolved_step_path: str | None = None
-    if step_out is not None and step_out.is_file():
+    if step_out is not None:
+        if not step_out.is_file():
+            return {
+                "ok": False,
+                "error": "step_output_missing",
+                "engine": engine,
+                "returncode": proc.returncode,
+                "stdout": stdout_text,
+                "stderr": stderr_text,
+                "expected_step_path": str(step_out),
+                "message": f"{engine} exited with code 0 without creating expected STEP file: {step_out}",
+            }
         resolved_step_path = str(step_out)
         step_check = check_step_file(step_out).to_dict()
         model_db_indexed = _index_step_in_model_db(
@@ -251,6 +262,20 @@ def exec_cad_script(
             summary=summary,
             project_id=project_id,
         )
+        if not bridge_sync.get("ok"):
+            return {
+                "ok": False,
+                "error": "bridge_sync_failed",
+                "engine": engine,
+                "returncode": proc.returncode,
+                "stdout": stdout_text,
+                "stderr": stderr_text,
+                "step_path": resolved_step_path,
+                "step_check": step_check,
+                "model_db_indexed": model_db_indexed,
+                "bridge_sync": bridge_sync,
+                "message": bridge_sync.get("message") or "Failed to sync CAD artifacts to Q-One Desktop.",
+            }
 
     return {
         "ok": True,

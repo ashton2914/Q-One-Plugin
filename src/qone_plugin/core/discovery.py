@@ -66,7 +66,7 @@ def discover_capabilities(
             "message": "Q-One Desktop probe skipped.",
         }
     else:
-        res = bridge.list_projects()
+        res = bridge.list_open_projects()
         if res.get("ok"):
             data = res.get("data")
             projects = data.get("projects", []) if isinstance(data, dict) else []

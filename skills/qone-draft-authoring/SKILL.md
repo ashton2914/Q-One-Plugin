@@ -19,7 +19,7 @@ Use this skill when creating, modifying, validating, or reviewing Draft Drawings
 
 When working against a live Q-One Desktop project:
 
-1. **Discover Projects & Drafts**: Query Q-One Desktop MCP (`list_projects`, `list_drafts`) to locate the target `projectId` and existing `drawingId` (`Draft A`, `Draft B`, etc.).
+1. **Discover Projects & Drafts**: Query Q-One Desktop MCP (`list_open_projects`, `list_drafts`) to locate the target `projectId` and existing `drawingId` (`Draft A`, `Draft B`, etc.).
 2. **Create or Target a Draft**: Use `create_draft_drawing` when starting a new draft (`projectId`, `partId`, `version`, `filename`, `adapterId`, `entryPath`, `actor="ai"`).
 3. **Sync Parametric Sources & Artifacts**:
    - Write parametric source files via `write_draft_source` (`drawingId`, `path`, `kind`, `content`).
@@ -32,7 +32,7 @@ When working against a live Q-One Desktop project:
 Use `qone_query_model_db` for fast, read-only SQLite inspection of indexed CAD snapshots:
 
 - `action="schema"`: Inspect available tables (`meta`, `components`, `bodies`, `faces`) and row counts.
-- `action="query"` with `sql="..."` or `queries={label: sql}`: Run `SELECT` / `WITH` / `EXPLAIN` queries only (mutations are rejected).
+- `action="query"` with `sql="..."` or `queries={label: sql}`: Run `SELECT` / `WITH` queries only (mutations are rejected).
 - `action="pin_baseline"`: Pin the current model snapshot before a scoped edit.
 - `action="diff"` with `declared_scope=["part_name"]`, `position_tolerance_mm=0.05`, `shape_tolerance_pct=1.0`: Verify that only expected parts changed and catch unintended volume, area, or bounding-box shifts.
 

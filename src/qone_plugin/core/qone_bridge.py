@@ -143,9 +143,13 @@ class QOneBridge:
             "data": parsed,
         }
 
-    def list_projects(self) -> dict[str, Any]:
+    def list_open_projects(self) -> dict[str, Any]:
         """List open projects in Q-One Desktop."""
-        return self.call_tool("list_projects", {})
+        return self.call_tool("list_open_projects", {})
+
+    def list_projects(self) -> dict[str, Any]:
+        """Alias for list_open_projects()."""
+        return self.list_open_projects()
 
     def list_drafts(
         self,

@@ -130,6 +130,7 @@ def test_generate_2d_drawing_produces_valid_dxf_and_pdf_bytes(tmp_path: Path) ->
     )
 
     assert res["ok"] is True
+    assert res["dimensions_source"] == "explicit_bbox"
     assert pdf_path.is_file()
     assert dxf_path.is_file()
 
@@ -322,4 +323,107 @@ def test_cots_local_step_library_lookup_and_import(
     assert res["step_generated"] is True
     assert res["step_check"]["header_valid"] is True
     assert copied_step.is_file()
+
+
+def test_runner_and_drawing2d_propagate_bridge_failures_and_step_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "qone_plugin.adapters.mcad_opensource.runner.is_engine_available",
+        lambda eng: eng == "build123d",
+    )
+
+    # 1. Explicit step_path missing after exit 0 returns step_output_missing
+    monkeypatch.setattr(
+        "qone_plugin.adapters.mcad_opensource.runner.subprocess.run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr=""),
+    )
+    missing_step = exec_cad_script(
+        engine="build123d",
+        script="x = 1\n",
+        step_path=str(tmp_path / "missing.step"),
+    )
+    assert missing_step["ok"] is False
+    assert missing_step["error"] == "step_output_missing"
+
+    # 2. Bridge push failure propagates as ok=False, error='bridge_sync_failed'
+    def _offline_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(_offline_handler)) as client:
+        offline_bridge = QOneBridge(url="http://127.0.0.1:47891/mcp", http_client=client)
+
+        runner_fail = exec_cad_script(
+            engine="build123d",
+            script="x = 1\n",
+            drawing_id="d1",
+            bridge=offline_bridge,
+        )
+        assert runner_fail["ok"] is False
+        assert runner_fail["error"] == "bridge_sync_failed"
+        assert runner_fail["bridge_sync"]["error"] == "qone_desktop_offline"
+
+        d2_fail = generate_2d_drawing(
+            output_pdf_path=tmp_path / "out.pdf",
+            drawing_id="d1",
+            bridge=offline_bridge,
+        )
+        assert d2_fail["ok"] is False
+        assert d2_fail["error"] == "bridge_sync_failed"
+        assert d2_fail["dimensions_source"] == "fallback"
+        assert d2_fail["bridge_sync"]["error"] == "qone_desktop_offline"
+
+    # 3. Unreadable step_path in generate_2d_drawing fails cleanly
+    d2_bad_step = generate_2d_drawing(
+        output_pdf_path=tmp_path / "bad.pdf",
+        step_path=tmp_path / "nonexistent.step",
+    )
+    assert d2_bad_step["ok"] is False
+    assert d2_bad_step["error"] == "step_unreadable"
+
+
+def test_cots_validates_positive_length_and_server_uses_custom_model_db(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from qone_plugin.core.model_db import ModelDbManager
+
+    bad_len = cots_generate_or_fetch(part_type="hex_bolt", size="M6", length_mm=0)
+    assert bad_len["ok"] is False
+    assert bad_len["error"] == "invalid_cots_length"
+
+    bad_neg = cots_generate_or_fetch(part_type="socket_cap_screw", size="M6", length_mm=-5.0)
+    assert bad_neg["ok"] is False
+    assert bad_neg["error"] == "invalid_cots_length"
+
+    # create_server(model_db=custom_db) with registry=None wires adapters to custom_db
+    custom_db = ModelDbManager()
+    server = create_server(model_db=custom_db)
+
+    monkeypatch.setattr(
+        "qone_plugin.adapters.mcad_opensource.runner.is_engine_available",
+        lambda eng: eng == "build123d",
+    )
+    step_out = tmp_path / "custom_db_part.step"
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        step_out.write_text(
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AP214_CORE'));\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n",
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr("qone_plugin.adapters.mcad_opensource.runner.subprocess.run", _fake_run)
+
+    res = server.tools["exec_cad_script"](
+        engine="build123d",
+        script="part = 1\n",
+        step_path=str(step_out),
+    )
+    assert res["ok"] is True
+
+    db_res = server.tools["qone_query_model_db"](action="query", sql="SELECT name FROM bodies")
+    assert db_res["ok"] is True
+    assert db_res["rows"][0]["name"] == "custom_db_part"
 

@@ -15,27 +15,33 @@ DEFAULT_VIEWS: tuple[str, ...] = ("front", "top", "right", "iso")
 def _resolve_dimensions(
     bbox: dict[str, float] | None,
     step_path: str | Path | None,
-) -> tuple[float, float, float]:
-    """Resolve (dx, dy, dz) model extents in mm from explicit bbox, STEP, or fallback."""
+) -> tuple[float, float, float, str]:
+    """Resolve (dx, dy, dz, source) model extents in mm from explicit bbox, STEP, or fallback."""
     if bbox is not None:
         if all(k in bbox for k in ("min_x", "max_x", "min_y", "max_y", "min_z", "max_z")):
             dx = max(1.0, abs(float(bbox["max_x"]) - float(bbox["min_x"])))
             dy = max(1.0, abs(float(bbox["max_y"]) - float(bbox["min_y"])))
             dz = max(1.0, abs(float(bbox["max_z"]) - float(bbox["min_z"])))
-            return (dx, dy, dz)
+            return (dx, dy, dz, "explicit_bbox")
         if all(k in bbox for k in ("dx", "dy", "dz")):
             return (
                 max(1.0, float(bbox["dx"])),
                 max(1.0, float(bbox["dy"])),
                 max(1.0, float(bbox["dz"])),
+                "explicit_bbox",
             )
 
-    if step_path is not None and Path(step_path).is_file():
-        res = check_step_file(step_path)
-        if res.bbox is not None:
-            return _resolve_dimensions(res.bbox, None)
+    if step_path is not None:
+        step_file = Path(step_path)
+        if not step_file.is_file():
+            raise ValueError(f"STEP file not found: {step_path}")
+        res = check_step_file(step_file)
+        if res.bbox is None:
+            raise ValueError(f"Unable to read bounding box from STEP file: {step_path}")
+        dx, dy, dz, _ = _resolve_dimensions(res.bbox, None)
+        return (dx, dy, dz, "step")
 
-    return (100.0, 60.0, 40.0)
+    return (100.0, 60.0, 40.0, "fallback")
 
 
 def _compute_view_segments(
@@ -273,7 +279,16 @@ def generate_2d_drawing(
     dxf_path = Path(output_dxf_path) if output_dxf_path is not None else pdf_path.with_suffix(".dxf")
     active_views = list(views) if views else list(DEFAULT_VIEWS)
 
-    dx, dy, dz = _resolve_dimensions(bbox=bbox, step_path=step_path)
+    try:
+        dx, dy, dz, dimensions_source = _resolve_dimensions(bbox=bbox, step_path=step_path)
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "error": "step_unreadable",
+            "step_path": str(step_path) if step_path is not None else None,
+            "message": str(exc),
+        }
+
     segments, labels = _compute_view_segments(dx, dy, dz, active_views)
     title_lines = [
         f"PART: {part_name} ({part_number})",
@@ -295,6 +310,20 @@ def generate_2d_drawing(
             summary=summary or f"2D drawing for {part_name} Rev {revision}",
             project_id=project_id,
         )
+        if not bridge_sync.get("ok"):
+            return {
+                "ok": False,
+                "error": "bridge_sync_failed",
+                "pdf_path": str(pdf_path),
+                "dxf_path": str(dxf_path),
+                "dxf_backend": dxf_backend,
+                "page_count": 1,
+                "views": active_views,
+                "dimensions_mm": {"dx": dx, "dy": dy, "dz": dz},
+                "dimensions_source": dimensions_source,
+                "bridge_sync": bridge_sync,
+                "message": bridge_sync.get("message") or "Failed to sync 2D drawing to Q-One Desktop.",
+            }
 
     return {
         "ok": True,
@@ -304,5 +333,6 @@ def generate_2d_drawing(
         "page_count": 1,
         "views": active_views,
         "dimensions_mm": {"dx": dx, "dy": dy, "dz": dz},
+        "dimensions_source": dimensions_source,
         "bridge_sync": bridge_sync,
     }

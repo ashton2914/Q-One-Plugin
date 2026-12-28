@@ -74,8 +74,13 @@ def create_server(
     model_db: ModelDbManager | None = None,
 ) -> Any:
     """Create and configure the FastMCP server with core tools and registered adapters."""
-    active_registry = registry or DEFAULT_REGISTRY
     active_db = model_db or DEFAULT_MODEL_DB
+    if registry is not None:
+        active_registry = registry
+    elif model_db is not None:
+        active_registry = register_default_adapters(AdapterRegistry(), model_db=active_db)
+    else:
+        active_registry = DEFAULT_REGISTRY
     mcp = _create_mcp_instance("Q-One-Plugin")
 
     @mcp.tool()
