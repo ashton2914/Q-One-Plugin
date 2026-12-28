@@ -1,0 +1,244 @@
+"""Tests for Q-One-Plugin engineering adapters (TDD)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from qone_plugin.adapters.base import CapabilityTier
+from qone_plugin.adapters.cae_simulation import CaeSimulationAdapter
+from qone_plugin.adapters.cots import CotsAdapter
+from qone_plugin.adapters.cots.parametric import cots_generate_or_fetch
+from qone_plugin.adapters.ecad import EcadAdapter
+from qone_plugin.adapters.mcad_commercial import McadCommercialAdapter
+from qone_plugin.adapters.mcad_opensource import McadOpensourceAdapter
+from qone_plugin.adapters.mcad_opensource.drawing2d import generate_2d_drawing
+from qone_plugin.adapters.mcad_opensource.runner import exec_cad_script
+from qone_plugin.core.qone_bridge import QOneBridge
+from qone_plugin.server import create_server
+
+
+def test_mcad_opensource_exec_cad_script_validates_engine_and_pushes_to_bridge_mock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Unsupported engine must fail cleanly
+    bad_engine = exec_cad_script(engine="unknown_cad", script="x = 1")
+    assert bad_engine["ok"] is False
+    assert bad_engine["error"] == "unsupported_engine"
+
+    # 2. Missing engine must fail cleanly
+    monkeypatch.setattr(
+        "qone_plugin.adapters.mcad_opensource.runner.is_engine_available",
+        lambda eng: False,
+    )
+    missing_engine = exec_cad_script(engine="build123d", script="x = 1")
+    assert missing_engine["ok"] is False
+    assert missing_engine["error"] == "engine_unavailable"
+
+    # 3. Available engine executes bounded subprocess and pushes to QOneBridge
+    monkeypatch.setattr(
+        "qone_plugin.adapters.mcad_opensource.runner.is_engine_available",
+        lambda eng: eng == "build123d",
+    )
+
+    step_out = tmp_path / "bracket.step"
+
+    def _fake_subprocess_run(
+        cmd: list[str],
+        **kwargs: Any,
+    ) -> subprocess.CompletedProcess[str]:
+        step_out.write_text(
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AP214_CORE'));\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n",
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(
+            args=cmd,
+            returncode=0,
+            stdout="Exported bracket.step\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(
+        "qone_plugin.adapters.mcad_opensource.runner.subprocess.run",
+        _fake_subprocess_run,
+    )
+
+    captured_calls: list[str] = []
+
+    def _bridge_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        tool_name = body["params"]["name"]
+        captured_calls.append(tool_name)
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps({"ok": True})}],
+                    "isError": False,
+                },
+            },
+        )
+
+    transport = httpx.MockTransport(_bridge_handler)
+    with httpx.Client(transport=transport) as client:
+        bridge = QOneBridge(url="http://127.0.0.1:47891/mcp", http_client=client)
+        result = exec_cad_script(
+            engine="build123d",
+            script="from build123d import Box\npart = Box(10, 10, 10)\n",
+            step_path=str(step_out),
+            drawing_id="draft-101",
+            project_id="proj-1",
+            summary="Test bracket",
+            bridge=bridge,
+        )
+
+    assert result["ok"] is True
+    assert result["engine"] == "build123d"
+    assert result["step_path"] == str(step_out)
+    assert result["step_check"]["header_valid"] is True
+    assert result["bridge_sync"]["ok"] is True
+    assert "write_draft_source" in captured_calls
+    assert "update_draft_model3d" in captured_calls
+
+
+def test_generate_2d_drawing_produces_valid_dxf_and_pdf_bytes(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "plate.pdf"
+    dxf_path = tmp_path / "plate.dxf"
+
+    res = generate_2d_drawing(
+        output_pdf_path=pdf_path,
+        output_dxf_path=dxf_path,
+        part_name="Mounting Plate",
+        part_number="MP-042",
+        revision="B",
+        bbox={
+            "min_x": 0.0,
+            "min_y": 0.0,
+            "min_z": 0.0,
+            "max_x": 120.0,
+            "max_y": 80.0,
+            "max_z": 12.0,
+        },
+    )
+
+    assert res["ok"] is True
+    assert pdf_path.is_file()
+    assert dxf_path.is_file()
+
+    pdf_bytes = pdf_path.read_bytes()
+    assert pdf_bytes.startswith(b"%PDF-1.4")
+    assert b"%%EOF" in pdf_bytes
+    assert b"/Type /Page" in pdf_bytes
+    assert len(pdf_bytes) > 200
+
+    dxf_text = dxf_path.read_text(encoding="utf-8")
+    assert "SECTION" in dxf_text
+    assert "ENTITIES" in dxf_text
+    assert "EOF" in dxf_text
+    assert "LINE" in dxf_text
+
+
+def test_cots_parametric_generates_iso_bolt_spec_and_step_when_kernel_present(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Pure-Python spec lookup without kernel
+    spec_only = cots_generate_or_fetch(
+        part_type="hex_bolt",
+        standard="ISO 4017",
+        size="M6",
+        length_mm=20.0,
+    )
+    assert spec_only["ok"] is True
+    assert spec_only["designation"] == "ISO 4017 - M6 x 20"
+    assert spec_only["dimensions_mm"]["thread_diameter"] == 6.0
+    assert spec_only["dimensions_mm"]["pitch"] == 1.0
+    assert spec_only["dimensions_mm"]["wrench_size"] == 10.0
+    assert spec_only["dimensions_mm"]["length"] == 20.0
+
+    # 2. STEP export when kernel is mocked/present
+    step_out = tmp_path / "m6x20.step"
+
+    def _fake_step_exporter(spec: dict[str, Any], out_path: Path) -> bool:
+        out_path.write_text(
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AP214_CORE'));\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n",
+            encoding="utf-8",
+        )
+        return True
+
+    monkeypatch.setattr(
+        "qone_plugin.adapters.cots.parametric._export_fastener_step_with_kernel",
+        _fake_step_exporter,
+    )
+    monkeypatch.setattr(
+        "qone_plugin.adapters.cots.parametric._has_brep_kernel",
+        lambda: True,
+    )
+
+    with_step = cots_generate_or_fetch(
+        part_type="hex_bolt",
+        standard="ISO 4017",
+        size="M6",
+        length_mm=20.0,
+        output_step_path=str(step_out),
+    )
+    assert with_step["ok"] is True
+    assert with_step["step_generated"] is True
+    assert step_out.is_file()
+    assert "ISO-10303-21;" in step_out.read_text(encoding="utf-8")
+
+
+def test_stub_adapters_report_consistent_probe_and_pending_status() -> None:
+    adapters = [
+        (McadCommercialAdapter(), "mcad_commercial", "mcad", CapabilityTier.COMMERCIAL),
+        (EcadAdapter(), "ecad", "ecad", CapabilityTier.ECAD),
+        (CaeSimulationAdapter(), "cae_simulation", "simulation", CapabilityTier.SIMULATION),
+    ]
+
+    for adapter, expected_id, expected_domain, expected_tier in adapters:
+        assert adapter.id == expected_id
+        assert adapter.domain == expected_domain
+        assert adapter.tier == expected_tier
+
+        probe = adapter.probe()
+        assert isinstance(probe, dict)
+        assert "available" in probe
+
+        health = adapter.health()
+        health_dict = health.to_dict()
+        assert health_dict["adapter_id"] == expected_id
+        assert health_dict["domain"] == expected_domain
+        assert health_dict["tier"] == expected_tier.value
+        assert health_dict["status"] in ("not_configured", "ready", "pending_adapter")
+
+    # Verify server registers all 5 adapters and their tools
+    server = create_server()
+    status_fn = server.tools["qone_status"]
+    status_report = status_fn()
+    for expected_id in ("mcad_opensource", "cots", "mcad_commercial", "ecad", "cae_simulation"):
+        assert expected_id in status_report["adapters"]
+
+    for expected_tool in (
+        "exec_cad_script",
+        "generate_2d_drawing",
+        "setup_opensource_env",
+        "cots_generate_or_fetch",
+        "mcad_commercial_status",
+        "ecad_status",
+        "cae_simulation_status",
+    ):
+        assert expected_tool in server.tools
+
+    # Verify commercial stub tool returns structured pending/not_configured response
+    comm_res = server.tools["mcad_commercial_session"](suite="solidworks", action="list_sessions")
+    assert comm_res["ok"] is False
+    assert comm_res["status"] in ("not_configured", "pending_adapter")
+    assert comm_res["adapter_id"] == "mcad_commercial"

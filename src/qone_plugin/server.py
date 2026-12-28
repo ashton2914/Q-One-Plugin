@@ -6,13 +6,33 @@ from collections.abc import Callable
 from typing import Any
 
 from qone_plugin import __version__
+from qone_plugin.adapters.cae_simulation import CaeSimulationAdapter
+from qone_plugin.adapters.cots import CotsAdapter
+from qone_plugin.adapters.ecad import EcadAdapter
+from qone_plugin.adapters.mcad_commercial import McadCommercialAdapter
+from qone_plugin.adapters.mcad_opensource import McadOpensourceAdapter
 from qone_plugin.core.discovery import discover_capabilities
 from qone_plugin.core.model_db import ModelDbManager, ReadOnlyQueryError
 from qone_plugin.core.registry import AdapterRegistry
 from qone_plugin.core.secrets import get_qone_mcp_api_key, redact_secret
 from qone_plugin.core.step_checker import check_step_file
 
-DEFAULT_REGISTRY = AdapterRegistry()
+
+def register_default_adapters(registry: AdapterRegistry) -> AdapterRegistry:
+    """Register all built-in Q-One-Plugin adapters if not already present."""
+    for adapter in (
+        McadOpensourceAdapter(),
+        CotsAdapter(),
+        McadCommercialAdapter(),
+        EcadAdapter(),
+        CaeSimulationAdapter(),
+    ):
+        if registry.get(adapter.id) is None:
+            registry.register(adapter)
+    return registry
+
+
+DEFAULT_REGISTRY = register_default_adapters(AdapterRegistry())
 DEFAULT_MODEL_DB = ModelDbManager()
 
 
