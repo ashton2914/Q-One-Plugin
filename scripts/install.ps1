@@ -74,7 +74,7 @@ function Get-ServerConfig {
 
 function ConvertTo-Hashtable {
     param([Parameter(ValueFromPipeline)]$InputObject)
-    if ($null -eq $InputObject) { return @{} }
+    if ($null -eq $InputObject) { return $null }
     if ($InputObject -is [System.Collections.IDictionary]) {
         $Map = [ordered]@{}
         foreach ($Key in $InputObject.Keys) {
@@ -94,7 +94,7 @@ function ConvertTo-Hashtable {
         foreach ($Item in $InputObject) {
             $List += ,(ConvertTo-Hashtable $Item)
         }
-        return $List
+        return ,$List
     }
     return $InputObject
 }
@@ -117,7 +117,13 @@ function Merge-JsonServer {
     if (Test-Path $TargetFile) {
         $Raw = (Get-Content -Path $TargetFile -Raw -Encoding UTF8).Trim()
         if ($Raw) {
-            $Data = ConvertTo-Hashtable ($Raw | ConvertFrom-Json)
+            $Parsed = ConvertTo-Hashtable ($Raw | ConvertFrom-Json)
+            if ($null -ne $Parsed) {
+                if (-not ($Parsed -is [System.Collections.IDictionary])) {
+                    throw "Expected JSON object in $TargetFile"
+                }
+                $Data = $Parsed
+            }
         }
     }
     if (-not $Data.Contains($RootKey) -or $null -eq $Data[$RootKey]) {
@@ -199,7 +205,7 @@ QONE_MCP_URL = "http://127.0.0.1:47891/mcp"
         $Lines = Get-Content -Path $TargetFile -Encoding UTF8
         $Skip = $false
         foreach ($Line in $Lines) {
-            if ($Line -match '^\s*\[([^\]]+)\]\s*$') {
+            if ($Line -match '^\s*\[+([^\]]+)\]+(?:\s*#.*)?\s*$') {
                 $TableName = $Matches[1].Trim()
                 if ($TableName -eq "mcp_servers.qone-plugin" -or $TableName.StartsWith("mcp_servers.qone-plugin.")) {
                     $Skip = $true

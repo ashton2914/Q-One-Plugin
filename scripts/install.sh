@@ -254,7 +254,7 @@ existing = target.read_text(encoding="utf-8") if target.is_file() else ""
 lines = existing.splitlines(keepends=True)
 kept: list[str] = []
 skip = False
-header_re = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+header_re = re.compile(r"^\s*\[+([^\]]+)\]+(?:\s*#.*)?\s*$")
 for line in lines:
     match = header_re.match(line)
     if match:

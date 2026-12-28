@@ -298,6 +298,131 @@ def test_install_scripts_support_dry_run_and_idempotent_installation(tmp_path: P
         assert token in ps1_text
 
 
+def test_installers_preserve_existing_json_arrays_nulls_toml_tables_and_copilot_instructions(
+    tmp_path: Path,
+) -> None:
+    install_sh = REPO_ROOT / "scripts/install.sh"
+    install_ps1 = REPO_ROOT / "scripts/install.ps1"
+
+    fake_home = tmp_path / "home"
+    fake_project = tmp_path / "project"
+    env = {**os.environ, "HOME": str(fake_home)}
+
+    # Pre-seed Antigravity JSON with 1-element array, empty array, and null value
+    ag_cfg_path = fake_home / ".gemini/antigravity/mcp_config.json"
+    ag_cfg_path.parent.mkdir(parents=True)
+    ag_cfg_path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "existing-tool": {
+                        "command": "node",
+                        "args": ["server.js"],
+                        "emptyList": [],
+                        "env": None,
+                    }
+                }
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    # Pre-seed Copilot .vscode/mcp.json and .github/copilot-instructions.md
+    vscode_mcp_path = fake_project / ".vscode/mcp.json"
+    vscode_mcp_path.parent.mkdir(parents=True)
+    vscode_mcp_path.write_text(
+        json.dumps(
+            {
+                "servers": {
+                    "existing-vscode": {
+                        "type": "stdio",
+                        "command": "npx",
+                        "args": ["tool"],
+                        "env": None,
+                    }
+                }
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    gh_instr_path = fake_project / ".github/copilot-instructions.md"
+    gh_instr_path.parent.mkdir(parents=True)
+    gh_instr_path.write_text("# Repo Rules\n\nAlways run unit tests.\n", encoding="utf-8")
+
+    # Pre-seed Codex config.toml with legacy commented qone-plugin, [[projects]], and commented other table
+    codex_cfg_path = fake_home / ".codex/config.toml"
+    codex_cfg_path.parent.mkdir(parents=True)
+    codex_cfg_path.write_text(
+        'model = "gpt-5"\n\n'
+        "[mcp_servers.qone-plugin] # legacy comment\n"
+        'command = "legacy"\n'
+        'args = ["old"]\n\n'
+        "[[projects]]\n"
+        'path = "/workspace/demo"\n\n'
+        "[mcp_servers.other] # comment\n"
+        'command = "other-cmd"\n'
+        'args = ["single-arg"]\n',
+        encoding="utf-8",
+    )
+
+    for _ in range(2):
+        res = subprocess.run(
+            [str(install_sh), "--client", "all", "--project-dir", str(fake_project)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, f"install.sh failed: {res.stderr}\n{res.stdout}"
+
+    # Existing JSON entries preserve 1-element arrays, empty arrays, and nulls
+    ag_cfg = json.loads(ag_cfg_path.read_text(encoding="utf-8"))
+    assert ag_cfg["mcpServers"]["existing-tool"] == {
+        "command": "node",
+        "args": ["server.js"],
+        "emptyList": [],
+        "env": None,
+    }
+    assert ag_cfg["mcpServers"]["qone-plugin"]["command"] == "uvx"
+
+    vscode_cfg = json.loads(vscode_mcp_path.read_text(encoding="utf-8"))
+    assert vscode_cfg["servers"]["existing-vscode"] == {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["tool"],
+        "env": None,
+    }
+    assert vscode_cfg["servers"]["qone-plugin"]["command"] == "uvx"
+
+    # Existing copilot-instructions.md content preserved alongside idempotent plugin block
+    instr_text = gh_instr_path.read_text(encoding="utf-8")
+    assert "# Repo Rules" in instr_text
+    assert "Always run unit tests." in instr_text
+    assert instr_text.count("<!-- BEGIN Q-ONE-PLUGIN -->") == 1
+    assert instr_text.count("<!-- END Q-ONE-PLUGIN -->") == 1
+
+    # Codex config.toml preserves [[projects]] and [mcp_servers.other] # comment
+    codex_raw = codex_cfg_path.read_text(encoding="utf-8")
+    codex_cfg = tomllib.loads(codex_raw)
+    assert codex_cfg["model"] == "gpt-5"
+    assert codex_cfg["projects"] == [{"path": "/workspace/demo"}]
+    assert codex_cfg["mcp_servers"]["other"] == {
+        "command": "other-cmd",
+        "args": ["single-arg"],
+    }
+    assert codex_cfg["mcp_servers"]["qone-plugin"]["command"] == "uvx"
+    assert codex_raw.count("[mcp_servers.qone-plugin]") == 1
+
+    # Verify PowerShell installer preserves arrays/nulls and uses the updated TOML header pattern
+    ps1_text = install_ps1.read_text(encoding="utf-8")
+    assert "if ($null -eq $InputObject) { return $null }" in ps1_text
+    assert "return ,$List" in ps1_text
+    assert r"^\s*\[+([^\]]+)\]+(?:\s*#.*)?\s*$" in ps1_text
+
+
 def test_readme_documents_four_clients_and_local_fallback() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     for expected in (
