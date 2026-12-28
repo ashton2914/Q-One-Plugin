@@ -290,17 +290,16 @@ def test_install_scripts_support_dry_run_and_idempotent_installation(tmp_path: P
     ag_local = json.loads(
         (fake_home / ".gemini/config/plugins/qone-plugin/mcp_config.json").read_text(encoding="utf-8")
     )
-    assert ag_local["mcpServers"]["qone-plugin"]["command"] == "uv"
-    assert ag_local["mcpServers"]["qone-plugin"]["args"] == [
-        "--directory",
-        str(REPO_ROOT),
-        "run",
-        "qone-plugin",
-    ]
+    ag_local_entry = ag_local["mcpServers"]["qone-plugin"]
+    assert "python" in Path(ag_local_entry["command"]).name.lower()
+    assert ag_local_entry["args"] == ["-m", "qone_plugin.server"]
+    assert ag_local_entry["env"]["PYTHONPATH"] == str(REPO_ROOT / "src")
     codex_local_text = (fake_home / ".codex/config.toml").read_text(encoding="utf-8")
     assert codex_local_text.count("[mcp_servers.qone-plugin]") == 1
     codex_local = tomllib.loads(codex_local_text)
-    assert codex_local["mcp_servers"]["qone-plugin"]["command"] == "uv"
+    assert "python" in Path(codex_local["mcp_servers"]["qone-plugin"]["command"]).name.lower()
+    assert codex_local["mcp_servers"]["qone-plugin"]["args"] == ["-m", "qone_plugin.server"]
+    assert codex_local["mcp_servers"]["qone-plugin"]["env"]["PYTHONPATH"] == str(REPO_ROOT / "src")
 
     # Verify PowerShell installer mentions all 4 clients and DryRun
     ps1_text = install_ps1.read_text(encoding="utf-8")
@@ -444,6 +443,8 @@ def test_readme_documents_four_clients_and_local_fallback() -> None:
         "uvx --from git+https://github.com/ashton2914/Q-One-Plugin qone-plugin",
         "install.sh",
         "install.ps1",
+        "python3 -m qone_plugin.server",
+        "PYTHONPATH",
         "QONE_MCP_URL",
         "QONE_MCP_API_KEY",
     ):

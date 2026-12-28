@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import subprocess
+import urllib.error
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 
 from qone_plugin.adapters.base import CapabilityTier
@@ -71,34 +71,34 @@ def test_mcad_opensource_exec_cad_script_validates_engine_and_pushes_to_bridge_m
 
     captured_calls: list[str] = []
 
-    def _bridge_handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content.decode("utf-8"))
+    def _bridge_requester(
+        _url: str, _headers: dict[str, str], raw_body: bytes, _timeout: float
+    ) -> tuple[int, bytes]:
+        body = json.loads(raw_body.decode("utf-8"))
         tool_name = body["params"]["name"]
         captured_calls.append(tool_name)
-        return httpx.Response(
-            200,
-            json={
+        resp_bytes = json.dumps(
+            {
                 "jsonrpc": "2.0",
                 "id": body["id"],
                 "result": {
                     "content": [{"type": "text", "text": json.dumps({"ok": True})}],
                     "isError": False,
                 },
-            },
-        )
+            }
+        ).encode("utf-8")
+        return 200, resp_bytes
 
-    transport = httpx.MockTransport(_bridge_handler)
-    with httpx.Client(transport=transport) as client:
-        bridge = QOneBridge(url="http://127.0.0.1:47891/mcp", http_client=client)
-        result = exec_cad_script(
-            engine="build123d",
-            script="from build123d import Box\npart = Box(10, 10, 10)\n",
-            step_path=str(step_out),
-            drawing_id="draft-101",
-            project_id="proj-1",
-            summary="Test bracket",
-            bridge=bridge,
-        )
+    bridge = QOneBridge(url="http://127.0.0.1:47891/mcp", requester=_bridge_requester)
+    result = exec_cad_script(
+        engine="build123d",
+        script="from build123d import Box\npart = Box(10, 10, 10)\n",
+        step_path=str(step_out),
+        drawing_id="draft-101",
+        project_id="proj-1",
+        summary="Test bracket",
+        bridge=bridge,
+    )
 
     assert result["ok"] is True
     assert result["engine"] == "build123d"
@@ -348,31 +348,32 @@ def test_runner_and_drawing2d_propagate_bridge_failures_and_step_errors(
     assert missing_step["error"] == "step_output_missing"
 
     # 2. Bridge push failure propagates as ok=False, error='bridge_sync_failed'
-    def _offline_handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("Connection refused", request=request)
+    def _offline_requester(
+        _url: str, _headers: dict[str, str], _body: bytes, _timeout: float
+    ) -> tuple[int, bytes]:
+        raise urllib.error.URLError("Connection refused")
 
-    with httpx.Client(transport=httpx.MockTransport(_offline_handler)) as client:
-        offline_bridge = QOneBridge(url="http://127.0.0.1:47891/mcp", http_client=client)
+    offline_bridge = QOneBridge(url="http://127.0.0.1:47891/mcp", requester=_offline_requester)
 
-        runner_fail = exec_cad_script(
-            engine="build123d",
-            script="x = 1\n",
-            drawing_id="d1",
-            bridge=offline_bridge,
-        )
-        assert runner_fail["ok"] is False
-        assert runner_fail["error"] == "bridge_sync_failed"
-        assert runner_fail["bridge_sync"]["error"] == "qone_desktop_offline"
+    runner_fail = exec_cad_script(
+        engine="build123d",
+        script="x = 1\n",
+        drawing_id="d1",
+        bridge=offline_bridge,
+    )
+    assert runner_fail["ok"] is False
+    assert runner_fail["error"] == "bridge_sync_failed"
+    assert runner_fail["bridge_sync"]["error"] == "qone_desktop_offline"
 
-        d2_fail = generate_2d_drawing(
-            output_pdf_path=tmp_path / "out.pdf",
-            drawing_id="d1",
-            bridge=offline_bridge,
-        )
-        assert d2_fail["ok"] is False
-        assert d2_fail["error"] == "bridge_sync_failed"
-        assert d2_fail["dimensions_source"] == "fallback"
-        assert d2_fail["bridge_sync"]["error"] == "qone_desktop_offline"
+    d2_fail = generate_2d_drawing(
+        output_pdf_path=tmp_path / "out.pdf",
+        drawing_id="d1",
+        bridge=offline_bridge,
+    )
+    assert d2_fail["ok"] is False
+    assert d2_fail["error"] == "bridge_sync_failed"
+    assert d2_fail["dimensions_source"] == "fallback"
+    assert d2_fail["bridge_sync"]["error"] == "qone_desktop_offline"
 
     # 3. Unreadable step_path in generate_2d_drawing fails cleanly
     d2_bad_step = generate_2d_drawing(

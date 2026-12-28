@@ -40,7 +40,7 @@ Windows PowerShell:
 .\scripts\install.ps1 -Client all
 ```
 
-Pass `--local` (`-Local` on Windows) to configure clients to run against your local clone via `uv --directory /path/to/Q-One-Plugin run qone-plugin` instead of `uvx --from git+...`.
+Pass `--local` (`-Local` on Windows) to configure clients to run against your local clone directly with zero-dependency Python stdlib (`python3 -m qone_plugin.server` with `PYTHONPATH`), avoiding any PyPI or `uv` network access.
 
 ## Client Configuration (4 Clients)
 
@@ -68,15 +68,16 @@ Pass `--local` (`-Local` on Windows) to configure clients to run against your lo
 - Setup guide: [`clients/codex/README.md`](clients/codex/README.md)
 - Merged into `~/.codex/config.toml` and skills installed to `~/.codex/skills/`.
 
-## Local Clone Fallback
+## Local Clone / Offline Zero-Dependency Fallback
 
-If running offline or developing local changes to `Q-One-Plugin`, replace the `uvx` entrypoint in your client config with:
+`Q-One-Plugin` has **zero mandatory third-party PyPI runtime dependencies** — its MCP stdio server and Q-One HTTP bridge run purely on the Python (>= 3.10) standard library. If running offline or behind an IT firewall that blocks `files.pythonhosted.org`, replace the `uvx` entrypoint in your client config with:
 
 ```json
 {
-  "command": "uv",
-  "args": ["--directory", "/ABSOLUTE/PATH/TO/Q-One-Plugin", "run", "qone-plugin"],
+  "command": "python3",
+  "args": ["-m", "qone_plugin.server"],
   "env": {
+    "PYTHONPATH": "/ABSOLUTE/PATH/TO/Q-One-Plugin/src",
     "QONE_MCP_URL": "http://127.0.0.1:47891/mcp"
   }
 }

@@ -45,9 +45,10 @@ function Get-ServerConfig {
     param([bool]$IncludeType)
     if ($Local) {
         $Entry = [ordered]@{
-            command = "uv"
-            args    = @("--directory", $RepoRoot, "run", "qone-plugin")
+            command = "python"
+            args    = @("-m", "qone_plugin.server")
             env     = [ordered]@{
+                PYTHONPATH   = (Join-Path $RepoRoot "src")
                 QONE_MCP_URL = "http://127.0.0.1:47891/mcp"
             }
         }
@@ -180,14 +181,15 @@ function Upsert-CodexToml {
     $Parent = Split-Path -Parent $TargetFile
     New-Item -ItemType Directory -Force -Path $Parent | Out-Null
 
-    $EscapedRepo = $RepoRoot.Replace("\", "\\")
+    $EscapedSrc = (Join-Path $RepoRoot "src").Replace("\", "\\")
     if ($Local) {
         $Section = @"
 [mcp_servers.qone-plugin]
-command = "uv"
-args = ["--directory", "$EscapedRepo", "run", "qone-plugin"]
+command = "python"
+args = ["-m", "qone_plugin.server"]
 
 [mcp_servers.qone-plugin.env]
+PYTHONPATH = "$EscapedSrc"
 QONE_MCP_URL = "http://127.0.0.1:47891/mcp"
 "@
     }

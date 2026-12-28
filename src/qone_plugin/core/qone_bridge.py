@@ -4,15 +4,33 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
+import urllib.request
 import uuid
+from collections.abc import Callable
 from typing import Any
-
-import httpx
 
 from qone_plugin.core.secrets import get_qone_mcp_api_key
 
 DEFAULT_QONE_MCP_URL = "http://127.0.0.1:47891/mcp"
 _UNSET = object()
+
+HttpRequester = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
+
+
+def _urllib_post(
+    url: str,
+    headers: dict[str, str],
+    body: bytes,
+    timeout_s: float,
+) -> tuple[int, bytes]:
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return int(resp.status), resp.read()
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read() if exc.fp is not None else b""
+        return int(exc.code), err_body
 
 
 def _parse_mcp_result(result: dict[str, Any]) -> Any:
@@ -37,7 +55,7 @@ class QOneBridge:
         url: str | None = None,
         api_key: str | None | object = _UNSET,
         timeout_s: float = 15.0,
-        http_client: httpx.Client | None = None,
+        requester: HttpRequester | None = None,
     ) -> None:
         raw_url = url if url is not None else os.environ.get("QONE_MCP_URL", "")
         self.url = raw_url.strip() or DEFAULT_QONE_MCP_URL
@@ -46,7 +64,7 @@ class QOneBridge:
         else:
             self._api_key = api_key if isinstance(api_key, str) and api_key.strip() else None
         self.timeout_s = timeout_s
-        self._http_client = http_client
+        self._requester = requester or _urllib_post
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -65,22 +83,15 @@ class QOneBridge:
                 "arguments": arguments or {},
             },
         }
+        encoded = json.dumps(payload).encode("utf-8")
         try:
-            if self._http_client is not None:
-                resp = self._http_client.post(
-                    self.url,
-                    json=payload,
-                    headers=self._headers(),
-                    timeout=self.timeout_s,
-                )
-            else:
-                with httpx.Client(timeout=self.timeout_s) as client:
-                    resp = client.post(
-                        self.url,
-                        json=payload,
-                        headers=self._headers(),
-                    )
-        except (httpx.ConnectError, httpx.TimeoutException, httpx.RequestError) as exc:
+            status_code, raw_bytes = self._requester(
+                self.url,
+                self._headers(),
+                encoded,
+                self.timeout_s,
+            )
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
             return {
                 "ok": False,
                 "error": "qone_desktop_offline",
@@ -91,27 +102,27 @@ class QOneBridge:
                 ),
             }
 
-        if resp.status_code in (401, 403):
+        if status_code in (401, 403):
             return {
                 "ok": False,
                 "error": "qone_desktop_unauthorized",
-                "status_code": resp.status_code,
+                "status_code": status_code,
                 "url": self.url,
                 "message": "Q-One Desktop rejected the MCP request. Check QONE_MCP_API_KEY.",
             }
 
-        if resp.status_code >= 400:
+        if status_code >= 400:
             return {
                 "ok": False,
                 "error": "qone_desktop_http_error",
-                "status_code": resp.status_code,
+                "status_code": status_code,
                 "url": self.url,
-                "message": resp.text[:500],
+                "message": raw_bytes.decode("utf-8", errors="replace")[:500],
             }
 
         try:
-            body = resp.json()
-        except ValueError:
+            body = json.loads(raw_bytes.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
             return {
                 "ok": False,
                 "error": "qone_desktop_invalid_json",

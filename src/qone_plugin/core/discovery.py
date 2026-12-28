@@ -7,9 +7,7 @@ import importlib.util
 import shutil
 from typing import Any
 
-import httpx
-
-from qone_plugin.core.qone_bridge import DEFAULT_QONE_MCP_URL, QOneBridge
+from qone_plugin.core.qone_bridge import DEFAULT_QONE_MCP_URL, HttpRequester, QOneBridge
 
 PROBED_PACKAGES: tuple[str, ...] = (
     "build123d",
@@ -50,13 +48,13 @@ def _probe_binary(name: str) -> dict[str, Any]:
 def discover_capabilities(
     qone_url: str | None = None,
     probe_qone: bool = True,
-    http_client: httpx.Client | None = None,
+    requester: HttpRequester | None = None,
 ) -> dict[str, Any]:
     """Probe local engineering packages, CLI binaries, and Q-One Desktop reachability."""
     packages = {pkg: _probe_package(pkg) for pkg in PROBED_PACKAGES}
     binaries = {binary: _probe_binary(binary) for binary in PROBED_BINARIES}
 
-    bridge = QOneBridge(url=qone_url, http_client=http_client)
+    bridge = QOneBridge(url=qone_url, requester=requester)
     if not probe_qone:
         qone_info: dict[str, Any] = {
             "reachable": False,

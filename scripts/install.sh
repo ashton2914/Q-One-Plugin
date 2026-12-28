@@ -155,9 +155,12 @@ if not isinstance(servers, dict):
 
 if use_local:
     entry = {
-        "command": "uv",
-        "args": ["--directory", repo_root, "run", "qone-plugin"],
-        "env": {"QONE_MCP_URL": "http://127.0.0.1:47891/mcp"},
+        "command": sys.executable,
+        "args": ["-m", "qone_plugin.server"],
+        "env": {
+            "PYTHONPATH": str(Path(repo_root) / "src"),
+            "QONE_MCP_URL": "http://127.0.0.1:47891/mcp",
+        },
     }
 else:
     entry = {
@@ -231,11 +234,13 @@ repo_root = sys.argv[3]
 git_url = sys.argv[4]
 
 if use_local:
+    src_dir = str(Path(repo_root) / "src")
     section = (
         "[mcp_servers.qone-plugin]\n"
-        'command = "uv"\n'
-        f'args = ["--directory", "{repo_root}", "run", "qone-plugin"]\n\n'
+        f'command = "{sys.executable}"\n'
+        'args = ["-m", "qone_plugin.server"]\n\n'
         "[mcp_servers.qone-plugin.env]\n"
+        f'PYTHONPATH = "{src_dir}"\n'
         'QONE_MCP_URL = "http://127.0.0.1:47891/mcp"\n'
     )
 else:

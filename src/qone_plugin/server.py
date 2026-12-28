@@ -15,6 +15,7 @@ from qone_plugin.core.discovery import discover_capabilities
 from qone_plugin.core.model_db import ModelDbManager, ReadOnlyQueryError
 from qone_plugin.core.registry import AdapterRegistry
 from qone_plugin.core.secrets import get_qone_mcp_api_key, redact_secret
+from qone_plugin.core.stdio_mcp import StdioMcpServer
 from qone_plugin.core.step_checker import check_step_file
 
 
@@ -39,34 +40,8 @@ DEFAULT_MODEL_DB = ModelDbManager()
 DEFAULT_REGISTRY = register_default_adapters(AdapterRegistry(), model_db=DEFAULT_MODEL_DB)
 
 
-class _FallbackFastMCP:
-    """Lightweight in-process MCP tool registry used when the 'mcp' package is absent."""
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self.tools: dict[str, Callable[..., Any]] = {}
-
-    def tool(self, name: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-        def _decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
-            tool_name = name or fn.__name__
-            self.tools[tool_name] = fn
-            return fn
-
-        return _decorator
-
-    def run(self) -> None:
-        raise RuntimeError(
-            "The 'mcp' package is required to run the Q-One-Plugin MCP server transport."
-        )
-
-
-def _create_mcp_instance(name: str) -> Any:
-    try:
-        from mcp.server.fastmcp import FastMCP
-
-        return FastMCP(name)
-    except ImportError:
-        return _FallbackFastMCP(name)
+def _create_mcp_instance(name: str) -> StdioMcpServer:
+    return StdioMcpServer(name, version=__version__)
 
 
 def create_server(
