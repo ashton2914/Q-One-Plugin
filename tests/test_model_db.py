@@ -184,3 +184,80 @@ def test_server_registers_qone_query_model_db_tool() -> None:
     assert err_res["error"] == "query_failed"
     reload_res = query_fn(action="load_snapshot", snapshot=_sample_snapshot())
     assert reload_res["ok"] is True
+
+
+def test_model_db_diff_tracks_components_faces_and_none_transitions() -> None:
+    db = ModelDbManager()
+    base = _sample_snapshot()
+    base["bodies"][0]["min_x"] = None
+    db.load_snapshot(base)
+    db.pin_baseline()
+
+    updated = _sample_snapshot()
+    # In-scope component occurrence & transform edit
+    updated["components"][1]["occurrence_count"] = 2
+    updated["components"][1]["transform"] = [1, 0, 0, 10]
+    # In-scope face added
+    updated["faces"].append(
+        {
+            "face_id": "f3",
+            "body_id": "b_arm",
+            "surf_type": "PLANE",
+            "area_mm2": 120.0,
+            "radius_mm": None,
+            "diameter_mm": None,
+        }
+    )
+    # Out-of-scope face None -> numeric radius transition on f1 (belongs to b_base)
+    updated["faces"][0]["radius_mm"] = 12.5
+    # Out-of-scope body None -> numeric bbox transition on b_base
+    updated["bodies"][0]["min_x"] = 0.0
+    db.load_snapshot(updated)
+
+    diff_res = db.diff(declared_scope=["support_arm"])
+    assert diff_res["has_changes"] is True
+    assert diff_res["has_out_of_scope_changes"] is True
+    assert diff_res["passed"] is False
+
+    by_id = {(c["entity_type"], c["entity_id"]): c for c in diff_res["changes"]}
+    assert ("component", "c_arm") in by_id
+    assert by_id[("component", "c_arm")]["in_scope"] is True
+    assert "occurrence_count_changed" in by_id[("component", "c_arm")]["change_kinds"]
+    assert "transform_changed" in by_id[("component", "c_arm")]["change_kinds"]
+
+    assert ("face", "f3") in by_id
+    assert by_id[("face", "f3")]["in_scope"] is True
+    assert by_id[("face", "f3")]["change_kinds"] == ["added"]
+
+    assert ("face", "f1") in by_id
+    assert by_id[("face", "f1")]["in_scope"] is False
+    assert "radius_changed" in by_id[("face", "f1")]["change_kinds"]
+
+    assert ("body", "b_base") in by_id
+    assert by_id[("body", "b_base")]["in_scope"] is False
+    assert "bbox_shifted" in by_id[("body", "b_base")]["change_kinds"]
+
+
+def test_model_db_concurrent_queries_and_writes_are_thread_safe() -> None:
+    import concurrent.futures
+
+    db = ModelDbManager()
+    db.load_snapshot(_sample_snapshot())
+    db.pin_baseline()
+
+    def _worker(idx: int) -> None:
+        if idx % 3 == 0:
+            snap = _sample_snapshot()
+            snap["meta"]["iteration"] = str(idx)
+            db.load_snapshot(snap)
+        elif idx % 3 == 1:
+            res = db.query("SELECT body_id, volume_mm3 FROM bodies")
+            assert res["row_count"] == 2
+        else:
+            diff_res = db.diff(declared_scope=["support_arm"])
+            assert diff_res["passed"] is True
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(_worker, i) for i in range(48)]
+        for fut in futures:
+            fut.result()

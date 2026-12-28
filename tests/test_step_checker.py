@@ -139,3 +139,121 @@ def test_step_checker_validates_step_header_and_geometry_when_kernel_available(
     tool_res = check_fn(step_path=str(step_path))
     assert tool_res["ok"] is True
     assert tool_res["geometry_valid"] is True
+    assert tool_res["interference"]["has_interference"] is False
+    assert tool_res["dfm"]["checked"] is True
+
+
+def test_step_checker_flags_interference_and_dfm_issues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step_path = tmp_path / "assembly.step"
+    step_path.write_text(VALID_STEP_TEXT, encoding="utf-8")
+    monkeypatch.setattr(step_checker, "_detect_available_kernel", lambda: "OCP")
+
+    # 1. Multi-solid interference clash fails check
+    monkeypatch.setattr(
+        step_checker,
+        "_inspect_geometry_with_ocp",
+        lambda _p: {
+            "transfer_ok": True,
+            "geometry_valid": True,
+            "solids": 2,
+            "shells": 2,
+            "faces": 12,
+            "edges": 24,
+            "vertices": 16,
+            "volume_mm3": 2000.0,
+            "surface_area_mm2": 1000.0,
+            "bbox": {"min_x": 0.0, "min_y": 0.0, "min_z": 0.0, "max_x": 20.0, "max_y": 10.0, "max_z": 10.0},
+            "interference": {
+                "checked": True,
+                "solid_count": 2,
+                "pair_checks": 1,
+                "clash_count": 1,
+                "clashes": [{"solid_a_index": 0, "solid_b_index": 1, "overlap_volume_mm3": 42.5}],
+                "has_interference": True,
+            },
+            "issues": ["Detected 1 solid-to-solid interference clash(es)."],
+        },
+    )
+    clash_res = check_step_file(step_path)
+    assert clash_res.ok is False
+    assert clash_res.status == "failed"
+    assert clash_res.geometry_valid is False
+    assert clash_res.interference is not None
+    assert clash_res.interference["clash_count"] == 1
+
+    # 2. Open shell (solids=0, shells=1) triggers DFM open_shell_no_solid error
+    monkeypatch.setattr(
+        step_checker,
+        "_inspect_geometry_with_ocp",
+        lambda _p: {
+            "transfer_ok": True,
+            "geometry_valid": True,
+            "solids": 0,
+            "shells": 1,
+            "faces": 5,
+            "edges": 8,
+            "vertices": 5,
+            "volume_mm3": 0.0,
+            "surface_area_mm2": 500.0,
+            "bbox": {"min_x": 0.0, "min_y": 0.0, "min_z": 0.0, "max_x": 10.0, "max_y": 10.0, "max_z": 10.0},
+            "issues": [],
+        },
+    )
+    shell_res = check_step_file(step_path)
+    assert shell_res.ok is False
+    assert shell_res.dfm is not None
+    assert any(f["code"] == "open_shell_no_solid" for f in shell_res.dfm["findings"])
+
+    # 3. Thin-wall & extreme aspect ratio warnings + zero-volume error
+    monkeypatch.setattr(
+        step_checker,
+        "_inspect_geometry_with_ocp",
+        lambda _p: {
+            "transfer_ok": True,
+            "geometry_valid": True,
+            "solids": 1,
+            "shells": 1,
+            "faces": 6,
+            "edges": 12,
+            "vertices": 8,
+            "volume_mm3": 20.0,
+            "surface_area_mm2": 200.0,  # 2*20/200 = 0.2 mm < 0.4 mm
+            "bbox": {"min_x": 0.0, "min_y": 0.0, "min_z": 0.0, "max_x": 200.0, "max_y": 1.0, "max_z": 0.2},
+            "issues": [],
+        },
+    )
+    thin_res = check_step_file(step_path)
+    assert thin_res.ok is True
+    assert thin_res.dfm is not None
+    codes = {f["code"] for f in thin_res.dfm["findings"]}
+    assert "thin_wall_risk" in codes
+    assert "extreme_aspect_ratio" in codes
+
+
+def test_step_checker_handles_import_mismatch_and_runtime_errors_gracefully(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step_path = tmp_path / "corrupt.step"
+    step_path.write_text(VALID_STEP_TEXT, encoding="utf-8")
+
+    # 1. Kernel detected in spec, but OCP imports fail inside _inspect_geometry_with_ocp
+    monkeypatch.setattr(step_checker, "_detect_available_kernel", lambda: "OCP")
+    import_fallback = check_step_file(step_path)
+    assert import_fallback.ok is False
+    assert import_fallback.status == "kernel_unavailable"
+    assert import_fallback.kernel_available is False
+    assert import_fallback.error == "missing_brep_kernel"
+
+    # 2. Unexpected OpenCASCADE / runtime exception returns structured failure instead of raising
+    def _boom(_path: Path) -> dict[str, Any]:
+        raise RuntimeError("Standard_Failure: corrupt B-Rep stream")
+
+    monkeypatch.setattr(step_checker, "_inspect_geometry_with_ocp", _boom)
+    runtime_res = check_step_file(step_path)
+    assert runtime_res.ok is False
+    assert runtime_res.status == "failed"
+    assert runtime_res.geometry_valid is False
+    assert runtime_res.error == "step_inspection_error"
+    assert "corrupt B-Rep stream" in runtime_res.message
