@@ -75,7 +75,7 @@ def test_all_client_manifests_parse_cleanly_and_reference_qone_plugin() -> None:
     claude_plugin_path = REPO_ROOT / "clients/claude-code/.claude-plugin/plugin.json"
     claude_mcp_path = REPO_ROOT / "clients/claude-code/.mcp.json"
     ag_plugin_path = REPO_ROOT / "clients/antigravity/plugin.json"
-    ag_mcp_path = REPO_ROOT / "clients/antigravity/mcp.json"
+    ag_mcp_path = REPO_ROOT / "clients/antigravity/mcp_config.json"
     copilot_mcp_path = REPO_ROOT / "clients/copilot/mcp.json"
     copilot_instr_path = REPO_ROOT / "clients/copilot/copilot-instructions.md"
     codex_toml_path = REPO_ROOT / "clients/codex/config.toml"
@@ -242,12 +242,16 @@ def test_install_scripts_support_dry_run_and_idempotent_installation(tmp_path: P
     assert claude_mcp_installed["mcpServers"]["qone-plugin"]["command"] == "uvx"
     assert (fake_home / ".claude/plugins/qone-plugin/skills/qone-draft-authoring/SKILL.md").is_file()
 
-    # Verify Antigravity artifacts
+    # Verify Antigravity plugin bundle artifacts
+    ag_plugin_installed = json.loads(
+        (fake_home / ".gemini/config/plugins/qone-plugin/plugin.json").read_text(encoding="utf-8")
+    )
+    assert ag_plugin_installed["name"] == "qone-plugin"
     ag_mcp_installed = json.loads(
-        (fake_home / ".gemini/antigravity/mcp_config.json").read_text(encoding="utf-8")
+        (fake_home / ".gemini/config/plugins/qone-plugin/mcp_config.json").read_text(encoding="utf-8")
     )
     assert ag_mcp_installed["mcpServers"]["qone-plugin"]["command"] == "uvx"
-    assert (fake_home / ".gemini/antigravity/skills/qone-draft-authoring/SKILL.md").is_file()
+    assert (fake_home / ".gemini/config/plugins/qone-plugin/skills/qone-draft-authoring/SKILL.md").is_file()
 
     # Verify Copilot artifacts
     copilot_mcp_installed = json.loads(
@@ -284,7 +288,7 @@ def test_install_scripts_support_dry_run_and_idempotent_installation(tmp_path: P
     )
     assert local_res.returncode == 0, f"install.sh --local failed: {local_res.stderr}\n{local_res.stdout}"
     ag_local = json.loads(
-        (fake_home / ".gemini/antigravity/mcp_config.json").read_text(encoding="utf-8")
+        (fake_home / ".gemini/config/plugins/qone-plugin/mcp_config.json").read_text(encoding="utf-8")
     )
     assert ag_local["mcpServers"]["qone-plugin"]["command"] == "uv"
     assert ag_local["mcpServers"]["qone-plugin"]["args"] == [
@@ -315,7 +319,7 @@ def test_installers_preserve_existing_json_arrays_nulls_toml_tables_and_copilot_
     env = {**os.environ, "HOME": str(fake_home)}
 
     # Pre-seed Antigravity JSON with 1-element array, empty array, and null value
-    ag_cfg_path = fake_home / ".gemini/antigravity/mcp_config.json"
+    ag_cfg_path = fake_home / ".gemini/config/plugins/qone-plugin/mcp_config.json"
     ag_cfg_path.parent.mkdir(parents=True)
     ag_cfg_path.write_text(
         json.dumps(

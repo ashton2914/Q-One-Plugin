@@ -53,8 +53,8 @@ Pass `--local` (`-Local` on Windows) to configure clients to run against your lo
 ### 2. Antigravity
 
 - Plugin manifest: [`clients/antigravity/plugin.json`](clients/antigravity/plugin.json)
-- MCP manifest: [`clients/antigravity/mcp.json`](clients/antigravity/mcp.json)
-- Merged into `~/.gemini/antigravity/mcp_config.json` and skills installed to `~/.gemini/antigravity/skills/`.
+- MCP manifest: [`clients/antigravity/mcp_config.json`](clients/antigravity/mcp_config.json)
+- Installed as a plugin bundle into `~/.gemini/config/plugins/qone-plugin/` (`plugin.json`, `mcp_config.json`, `README.md`, and `skills/`).
 
 ### 3. GitHub Copilot
 

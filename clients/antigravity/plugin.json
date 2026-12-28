@@ -2,8 +2,9 @@
   "name": "qone-plugin",
   "version": "0.1.0",
   "description": "MIT-licensed companion MCP server, engineering adapters, and single-source skills for Q-One Desktop Draft Drawings.",
-  "license": "MIT",
-  "repository": "https://github.com/ashton2914/Q-One-Plugin",
-  "mcp": "./mcp.json",
-  "skills": "../../skills"
+  "suggestedPrompts": [
+    "Create a new Draft drawing in Q-One and generate a parametric mounting bracket in Build123d",
+    "Generate a 2D orthographic PDF and DXF drawing from the current Draft STEP model",
+    "Inspect the active Q-One Draft model dimensions and run neutral STEP DFM checks"
+  ]
 }
