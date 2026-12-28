@@ -242,3 +242,84 @@ def test_stub_adapters_report_consistent_probe_and_pending_status() -> None:
     assert comm_res["ok"] is False
     assert comm_res["status"] in ("not_configured", "pending_adapter")
     assert comm_res["adapter_id"] == "mcad_commercial"
+
+
+def test_exec_cad_script_resolves_relative_step_path_and_indexes_model_db(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "qone_plugin.adapters.mcad_opensource.runner.is_engine_available",
+        lambda eng: eng == "build123d",
+    )
+
+    observed_env: dict[str, str] = {}
+
+    def _fake_subprocess_run(
+        cmd: list[str],
+        **kwargs: Any,
+    ) -> subprocess.CompletedProcess[str]:
+        env = kwargs.get("env") or {}
+        observed_env["QONE_OUTPUT_STEP"] = env.get("QONE_OUTPUT_STEP", "")
+        # Write to the absolute QONE_OUTPUT_STEP path even though cwd is tmpdir
+        Path(observed_env["QONE_OUTPUT_STEP"]).write_text(
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AP214_CORE'));\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n",
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(
+        "qone_plugin.adapters.mcad_opensource.runner.subprocess.run",
+        _fake_subprocess_run,
+    )
+
+    server = create_server()
+    res = server.tools["exec_cad_script"](
+        engine="build123d",
+        script="part = 1\n",
+        step_path="out/relative_part.step",
+    )
+    assert res["ok"] is True
+    expected_abs = str((tmp_path / "out" / "relative_part.step").resolve())
+    assert observed_env["QONE_OUTPUT_STEP"] == expected_abs
+    assert res["step_path"] == expected_abs
+    assert res["model_db_indexed"]["tables"]["bodies"]["row_count"] == 1
+
+    # Verify qone_query_model_db immediately sees the indexed model
+    db_res = server.tools["qone_query_model_db"](
+        action="query",
+        sql="SELECT name FROM bodies",
+    )
+    assert db_res["ok"] is True
+    assert db_res["rows"][0]["name"] == "relative_part"
+
+
+def test_cots_local_step_library_lookup_and_import(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lib_dir = tmp_path / "cots_lib"
+    lib_dir.mkdir()
+    nema_step = lib_dir / "nema17_stepper_motor.step"
+    nema_step.write_text(
+        "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AP214_CORE'));\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n",
+        encoding="utf-8",
+    )
+    copied_step = tmp_path / "project_parts" / "motor.step"
+
+    monkeypatch.setenv("QONE_COTS_LIBRARY_DIR", str(lib_dir))
+    res = cots_generate_or_fetch(
+        part_type="stepper_motor",
+        query="nema17",
+        output_step_path=str(copied_step),
+    )
+
+    assert res["ok"] is True
+    assert res["source"] == "local_library"
+    assert res["library_step_path"] == str(nema_step.resolve())
+    assert res["step_path"] == str(copied_step.resolve())
+    assert res["step_generated"] is True
+    assert res["step_check"]["header_valid"] is True
+    assert copied_step.is_file()
+

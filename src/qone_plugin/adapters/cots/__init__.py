@@ -35,14 +35,16 @@ class CotsAdapter(EngineeringAdapter):
 
     def register_tools(self, mcp: Any) -> list[str]:
         def _cots_generate_or_fetch(
-            part_type: str,
+            part_type: str = "hex_bolt",
             standard: str | None = None,
             size: str = "M6",
             length_mm: float | None = None,
             output_step_path: str | None = None,
             require_step: bool = False,
+            library_dir: str | None = None,
+            query: str | None = None,
         ) -> dict[str, Any]:
-            """Resolve parametric ISO/DIN COTS specifications and optionally export STEP geometry."""
+            """Resolve parametric ISO/DIN COTS specs, search local STEP library, or export STEP."""
             return cots_generate_or_fetch(
                 part_type=part_type,
                 standard=standard,
@@ -50,6 +52,8 @@ class CotsAdapter(EngineeringAdapter):
                 length_mm=length_mm,
                 output_step_path=output_step_path,
                 require_step=require_step,
+                library_dir=library_dir,
+                query=query,
             )
 
         mcp.tool(name="cots_generate_or_fetch")(_cots_generate_or_fetch)

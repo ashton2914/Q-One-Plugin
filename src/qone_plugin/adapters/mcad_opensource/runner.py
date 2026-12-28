@@ -9,10 +9,13 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from qone_plugin.core.qone_bridge import QOneBridge
 from qone_plugin.core.step_checker import check_step_file
+
+if TYPE_CHECKING:
+    from qone_plugin.core.model_db import ModelDbManager
 
 SUPPORTED_ENGINES: tuple[str, ...] = ("build123d", "cadquery", "freecadcmd", "openscad")
 _PYTHON_ENGINES: frozenset[str] = frozenset({"build123d", "cadquery"})
@@ -54,6 +57,64 @@ def _build_command(
     raise ValueError(f"Unsupported engine: {engine}")
 
 
+def _index_step_in_model_db(
+    *,
+    step_out: Path,
+    engine: str,
+    step_check: dict[str, Any],
+    model_db: ModelDbManager | None,
+) -> dict[str, Any]:
+    """Index STEP check metadata, topology counts, and bbox into ModelDbManager."""
+    if model_db is None:
+        from qone_plugin.server import DEFAULT_MODEL_DB
+
+        target_db = DEFAULT_MODEL_DB
+    else:
+        target_db = model_db
+
+    bbox = step_check.get("bbox") or {}
+    part_name = step_out.stem or "part"
+    snapshot: dict[str, Any] = {
+        "meta": {
+            "source": "exec_cad_script",
+            "engine": engine,
+            "step_path": str(step_out),
+            "schema": step_check.get("schema"),
+            "header_valid": step_check.get("header_valid"),
+            "geometry_valid": step_check.get("geometry_valid"),
+            "solids": step_check.get("solids"),
+            "shells": step_check.get("shells"),
+            "faces": step_check.get("faces"),
+            "edges": step_check.get("edges"),
+            "vertices": step_check.get("vertices"),
+        },
+        "components": [
+            {
+                "comp_id": "comp_1",
+                "parent_id": None,
+                "name": part_name,
+                "occurrence_count": 1,
+            }
+        ],
+        "bodies": [
+            {
+                "body_id": "body_1",
+                "comp_id": "comp_1",
+                "name": part_name,
+                "volume_mm3": step_check.get("volume_mm3"),
+                "area_mm2": step_check.get("surface_area_mm2"),
+                "min_x": bbox.get("min_x"),
+                "min_y": bbox.get("min_y"),
+                "min_z": bbox.get("min_z"),
+                "max_x": bbox.get("max_x"),
+                "max_y": bbox.get("max_y"),
+                "max_z": bbox.get("max_z"),
+            }
+        ],
+    }
+    return target_db.load_snapshot(snapshot)
+
+
 def exec_cad_script(
     engine: str,
     script: str | None = None,
@@ -67,6 +128,7 @@ def exec_cad_script(
     summary: str | None = None,
     timeout_s: float = 60.0,
     bridge: QOneBridge | None = None,
+    model_db: ModelDbManager | None = None,
 ) -> dict[str, Any]:
     """Execute a parametric CAD script in a bounded subprocess and optionally sync to Q-One."""
     if engine not in SUPPORTED_ENGINES:
@@ -88,7 +150,7 @@ def exec_cad_script(
 
     source_text = script
     if source_text is None and script_path is not None:
-        p = Path(script_path)
+        p = Path(script_path).resolve()
         if not p.is_file():
             return {
                 "ok": False,
@@ -105,7 +167,9 @@ def exec_cad_script(
         }
 
     ext = "scad" if engine == "openscad" else "py"
-    step_out = Path(step_path) if step_path else None
+    step_out = Path(step_path).resolve() if step_path else None
+    resolved_pdf_path = str(Path(pdf_path).resolve()) if pdf_path else None
+    resolved_dxf_path = str(Path(dxf_path).resolve()) if dxf_path else None
     if step_out is not None:
         step_out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -161,10 +225,17 @@ def exec_cad_script(
         }
 
     step_check: dict[str, Any] | None = None
+    model_db_indexed: dict[str, Any] | None = None
     resolved_step_path: str | None = None
     if step_out is not None and step_out.is_file():
         resolved_step_path = str(step_out)
         step_check = check_step_file(step_out).to_dict()
+        model_db_indexed = _index_step_in_model_db(
+            step_out=step_out,
+            engine=engine,
+            step_check=step_check,
+            model_db=model_db,
+        )
 
     bridge_sync: dict[str, Any] | None = None
     if drawing_id:
@@ -175,8 +246,8 @@ def exec_cad_script(
             drawing_id=drawing_id,
             sources=[{"path": source_rel_path, "kind": source_kind, "content": source_text}],
             step_path=resolved_step_path,
-            pdf_path=pdf_path,
-            dxf_path=dxf_path,
+            pdf_path=resolved_pdf_path,
+            dxf_path=resolved_dxf_path,
             summary=summary,
             project_id=project_id,
         )
@@ -189,6 +260,7 @@ def exec_cad_script(
         "stderr": stderr_text,
         "step_path": resolved_step_path,
         "step_check": step_check,
+        "model_db_indexed": model_db_indexed,
         "bridge_sync": bridge_sync,
     }
 

@@ -18,10 +18,13 @@ from qone_plugin.core.secrets import get_qone_mcp_api_key, redact_secret
 from qone_plugin.core.step_checker import check_step_file
 
 
-def register_default_adapters(registry: AdapterRegistry) -> AdapterRegistry:
+def register_default_adapters(
+    registry: AdapterRegistry,
+    model_db: ModelDbManager | None = None,
+) -> AdapterRegistry:
     """Register all built-in Q-One-Plugin adapters if not already present."""
     for adapter in (
-        McadOpensourceAdapter(),
+        McadOpensourceAdapter(model_db=model_db),
         CotsAdapter(),
         McadCommercialAdapter(),
         EcadAdapter(),
@@ -32,8 +35,8 @@ def register_default_adapters(registry: AdapterRegistry) -> AdapterRegistry:
     return registry
 
 
-DEFAULT_REGISTRY = register_default_adapters(AdapterRegistry())
 DEFAULT_MODEL_DB = ModelDbManager()
+DEFAULT_REGISTRY = register_default_adapters(AdapterRegistry(), model_db=DEFAULT_MODEL_DB)
 
 
 class _FallbackFastMCP:

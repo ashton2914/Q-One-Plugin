@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import re
+import shutil
 from pathlib import Path
 from typing import Any
+
+from qone_plugin.core.step_checker import check_step_file
 
 # Standard metric coarse-pitch ISO fastener dimensions (mm)
 _METRIC_FASTENERS: dict[str, dict[str, float]] = {
@@ -95,23 +100,125 @@ def _format_length(length_mm: float) -> str:
     return str(int(length_mm)) if float(length_mm).is_integer() else f"{length_mm:g}"
 
 
-def cots_generate_or_fetch(
+def _resolve_library_dir(library_dir: str | Path | None) -> Path | None:
+    if library_dir is not None:
+        raw = str(library_dir).strip()
+        return Path(raw).resolve() if raw else None
+    env_dir = os.environ.get("QONE_COTS_LIBRARY_DIR", "").strip()
+    return Path(env_dir).resolve() if env_dir else None
+
+
+def _search_local_step_library(
+    lib_dir: Path,
+    *,
+    query: str | None,
     part_type: str,
+    standard: str | None,
+    size: str,
+    length_mm: float | None,
+) -> Path | None:
+    """Scan a local COTS library directory for matching .step/.stp files."""
+    if not lib_dir.is_dir():
+        return None
+
+    candidates = sorted(
+        p
+        for p in lib_dir.rglob("*")
+        if p.is_file() and p.suffix.lower() in (".step", ".stp")
+    )
+    if not candidates:
+        return None
+
+    if query and query.strip():
+        tokens = [t for t in re.split(r"[\s_\-/]+", query.strip().lower()) if t]
+    else:
+        tokens = [t for t in re.split(r"[\s_\-/]+", part_type.strip().lower()) if t]
+        if size.strip():
+            tokens.append(size.strip().lower())
+        if standard and standard.strip():
+            tokens.extend(t for t in re.split(r"[\s_\-/]+", standard.strip().lower()) if t)
+        if length_mm is not None:
+            tokens.append(_format_length(length_mm).lower())
+
+    best_match: tuple[int, Path] | None = None
+    for cand in candidates:
+        stem_lower = cand.stem.lower()
+        name_lower = cand.name.lower()
+        if query and query.strip() and query.strip().lower() in name_lower:
+            return cand
+        hits = sum(1 for tok in tokens if tok in stem_lower)
+        if hits > 0 and (best_match is None or hits > best_match[0]):
+            best_match = (hits, cand)
+
+    if best_match is not None and (
+        not (query and query.strip()) or best_match[0] == len(tokens) or best_match[0] > 0
+    ):
+        # Require all query tokens when explicit query is given; otherwise require at least part_type or size
+        if query and query.strip():
+            if best_match[0] == len(tokens):
+                return best_match[1]
+            return None
+        return best_match[1]
+    return None
+
+
+def cots_generate_or_fetch(
+    part_type: str = "hex_bolt",
     standard: str | None = None,
     size: str = "M6",
     length_mm: float | None = None,
     output_step_path: str | None = None,
     require_step: bool = False,
+    library_dir: str | Path | None = None,
+    query: str | None = None,
 ) -> dict[str, Any]:
-    """Resolve standardized COTS dimensions and optionally export a 3D STEP model."""
+    """Resolve standardized COTS dimensions, search local STEP library, or export STEP."""
+    resolved_lib = _resolve_library_dir(library_dir)
+    if resolved_lib is not None:
+        matched_step = _search_local_step_library(
+            resolved_lib,
+            query=query,
+            part_type=part_type,
+            standard=standard,
+            size=size,
+            length_mm=length_mm,
+        )
+        if matched_step is not None:
+            final_step_path = matched_step
+            if output_step_path is not None:
+                dest = Path(output_step_path).resolve()
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if dest != matched_step.resolve():
+                    shutil.copy2(matched_step, dest)
+                final_step_path = dest
+
+            step_check = check_step_file(final_step_path).to_dict()
+            return {
+                "ok": True,
+                "source": "local_library",
+                "part_type": part_type.strip().lower(),
+                "standard": standard,
+                "size": size.strip().upper(),
+                "query": query,
+                "designation": query or matched_step.stem,
+                "library_dir": str(resolved_lib),
+                "library_step_path": str(matched_step),
+                "step_path": str(final_step_path),
+                "step_generated": True,
+                "step_check": step_check,
+                "kernel_available": _has_brep_kernel(),
+            }
+
     norm_type = part_type.strip().lower()
     if norm_type not in _DEFAULT_STANDARDS:
         return {
             "ok": False,
-            "error": "unsupported_cots_part_type",
+            "error": "cots_part_not_found" if resolved_lib is not None else "unsupported_cots_part_type",
             "part_type": part_type,
+            "query": query,
+            "library_dir": str(resolved_lib) if resolved_lib is not None else None,
             "supported_part_types": sorted(_DEFAULT_STANDARDS.keys()),
-            "message": f"Unsupported COTS part_type {part_type!r}.",
+            "message": f"Unsupported or unfound COTS part_type {part_type!r}.",
         }
 
     resolved_standard = standard or _DEFAULT_STANDARDS[norm_type]

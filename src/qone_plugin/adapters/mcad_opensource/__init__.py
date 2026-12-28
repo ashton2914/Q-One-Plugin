@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from qone_plugin.adapters.base import CapabilityTier, EngineeringAdapter, HealthStatus
 from qone_plugin.adapters.mcad_opensource.drawing2d import generate_2d_drawing
@@ -13,6 +13,9 @@ from qone_plugin.adapters.mcad_opensource.runner import (
     setup_opensource_env,
 )
 
+if TYPE_CHECKING:
+    from qone_plugin.core.model_db import ModelDbManager
+
 
 class McadOpensourceAdapter(EngineeringAdapter):
     """Engineering adapter for zero-license open-source MCAD & 2D drawing generation."""
@@ -20,6 +23,9 @@ class McadOpensourceAdapter(EngineeringAdapter):
     id = "mcad_opensource"
     domain = "mcad"
     tier = CapabilityTier.OPENSOURCE
+
+    def __init__(self, model_db: ModelDbManager | None = None) -> None:
+        self._model_db = model_db
 
     def probe(self) -> dict[str, Any]:
         engines = {engine: is_engine_available(engine) for engine in SUPPORTED_ENGINES}
@@ -68,6 +74,7 @@ class McadOpensourceAdapter(EngineeringAdapter):
                 entry_path=entry_path,
                 summary=summary,
                 timeout_s=timeout_s,
+                model_db=self._model_db,
             )
 
         def _generate_2d_drawing(
