@@ -241,6 +241,19 @@ def create_server(
             project_id=project_id,
         )
 
+    @mcp.tool()
+    def qone_export_draft_model3d(
+        drawing_id: str,
+        output_path: str | None = None,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Export a Q-One drawing's attached 3D model (.step/.stl/.glb) to a local file path."""
+        return QOneBridge().export_draft_model3d(
+            drawing_id=drawing_id,
+            output_path=output_path,
+            project_id=project_id,
+        )
+
     active_registry.register_all_tools(mcp)
     return mcp
 

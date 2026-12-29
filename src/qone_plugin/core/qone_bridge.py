@@ -229,6 +229,20 @@ class QOneBridge:
             args["projectId"] = project_id
         return self.call_tool("delete_draft_source", args)
 
+    def export_draft_model3d(
+        self,
+        drawing_id: str,
+        output_path: str | None = None,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Export a drawing's attached 3D model to a local file path."""
+        args: dict[str, Any] = {"drawingId": drawing_id}
+        if output_path:
+            args["outputPath"] = output_path
+        if project_id:
+            args["projectId"] = project_id
+        return self.call_tool("export_draft_model3d", args)
+
     def list_drafts(
         self,
         project_id: str | None = None,

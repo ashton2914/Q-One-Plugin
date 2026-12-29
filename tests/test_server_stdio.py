@@ -80,6 +80,7 @@ def test_server_stdio_subprocess_handles_initialize_tools_list_and_call() -> Non
         "qone_read_draft_source",
         "qone_write_draft_source",
         "qone_capture_viewport",
+        "qone_export_draft_model3d",
         "exec_cad_script",
         "generate_2d_drawing",
         "cots_generate_or_fetch",

@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from qone_plugin.core.discovery import resolve_binary
 from qone_plugin.core.qone_bridge import QOneBridge
 from qone_plugin.core.step_checker import check_step_file
 
@@ -27,7 +28,7 @@ def is_engine_available(engine: str) -> bool:
     if engine in _PYTHON_ENGINES:
         return importlib.util.find_spec(engine) is not None
     if engine in ("freecadcmd", "openscad"):
-        return shutil.which(engine) is not None
+        return resolve_binary(engine) is not None
     return False
 
 
@@ -47,9 +48,9 @@ def _build_command(
     if engine in _PYTHON_ENGINES:
         return [sys.executable, str(script_file)]
     if engine == "freecadcmd":
-        return [shutil.which("freecadcmd") or "freecadcmd", str(script_file)]
+        return [resolve_binary("freecadcmd") or "freecadcmd", str(script_file)]
     if engine == "openscad":
-        cmd = [shutil.which("openscad") or "openscad"]
+        cmd = [resolve_binary("openscad") or "openscad"]
         if step_out is not None:
             cmd.extend(["-o", str(step_out)])
         cmd.append(str(script_file))

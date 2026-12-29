@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import importlib.metadata
 import importlib.util
+import os
 import shutil
+import sys
+from pathlib import Path
 from typing import Any
 
 from qone_plugin.core.qone_bridge import DEFAULT_QONE_MCP_URL, HttpRequester, QOneBridge
@@ -27,6 +30,34 @@ PROBED_BINARIES: tuple[str, ...] = (
     "blender",
 )
 
+_MACOS_APP_BINARIES: dict[str, tuple[str, ...]] = {
+    "freecadcmd": (
+        "/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd",
+        "/Applications/FreeCAD.app/Contents/MacOS/FreeCADCmd",
+    ),
+    "openscad": ("/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD",),
+    "kicad-cli": ("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli",),
+    "blender": ("/Applications/Blender.app/Contents/MacOS/Blender",),
+}
+
+
+def resolve_binary(name: str) -> str | None:
+    """Resolve a CAD/EDA/CAE CLI binary via PATH or standard macOS/Windows install locations."""
+    found = shutil.which(name)
+    if found:
+        return found
+    if sys.platform == "darwin":
+        for candidate in _MACOS_APP_BINARIES.get(name, ()):
+            if Path(candidate).is_file() and os.access(candidate, os.X_OK):
+                return candidate
+        home_app = Path.home() / "Applications"
+        for candidate in _MACOS_APP_BINARIES.get(name, ()):
+            rel = candidate.removeprefix("/Applications/")
+            user_candidate = home_app / rel
+            if user_candidate.is_file() and os.access(user_candidate, os.X_OK):
+                return str(user_candidate)
+    return None
+
 
 def _probe_package(name: str) -> dict[str, Any]:
     spec = importlib.util.find_spec(name)
@@ -41,7 +72,7 @@ def _probe_package(name: str) -> dict[str, Any]:
 
 
 def _probe_binary(name: str) -> dict[str, Any]:
-    path = shutil.which(name)
+    path = resolve_binary(name)
     return {"installed": path is not None, "path": path}
 
 
