@@ -1,4 +1,4 @@
-"""Subprocess runner and environment provisioning for direct PTC Creo COM control."""
+"""Subprocess/worker runner and environment provisioning for direct PTC Creo COM control."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from qone_plugin.adapters.mcad_commercial.creo_probe import (
     default_creo_venv_python,
     probe_creo_environment,
 )
+from qone_plugin.adapters.mcad_commercial.creo_worker import send_worker_action
 from qone_plugin.core.model_db import ModelDbManager
 from qone_plugin.core.qone_bridge import QOneBridge
 from qone_plugin.core.step_checker import check_step_file
@@ -25,6 +26,14 @@ SUPPORTED_CREO_ACTIONS: tuple[str, ...] = (
     "session_info",
     "list_models",
     "get_model_info",
+    "windchill_info",
+    "retrieve_model",
+    "create_drawing",
+    "list_symbols",
+    "place_symbol",
+    "annotate_drawing",
+    "show_model_annotations",
+    "set_drawing_params",
     "import_step",
     "assemble_component",
     "export_step",
@@ -195,15 +204,17 @@ def run_creo_action(
     regenerate: bool = True,
     save: bool = False,
     launch_viewer: bool = False,
+    color_depth: str = "mono",
     working_dir: str | None = None,
     drawing_id: str | None = None,
     project_id: str | None = None,
     summary: str | None = None,
+    extra_payload: dict[str, Any] | None = None,
     timeout_s: float = 60.0,
     model_db: ModelDbManager | None = None,
     bridge: QOneBridge | None = None,
 ) -> dict[str, Any]:
-    """Execute a live PTC Creo action via the isolated COM bridge subprocess."""
+    """Execute a live PTC Creo action via persistent worker (if running) or isolated COM subprocess."""
     if action not in SUPPORTED_CREO_ACTIONS:
         return {
             "ok": False,
@@ -294,59 +305,69 @@ def run_creo_action(
         "regenerate": regenerate,
         "save": save,
         "launch_viewer": launch_viewer,
+        "color_depth": color_depth,
         "working_dir": working_dir,
         "connect_timeout_s": min(max(int(timeout_s // 2), 5), 30),
     }
+    if extra_payload:
+        for k, v in extra_payload.items():
+            if v is not None:
+                payload[k] = v
 
-    sub_env = os.environ.copy()
-    if env_info.get("pro_comm_msg_exe"):
-        sub_env["PRO_COMM_MSG_EXE"] = str(env_info["pro_comm_msg_exe"])
+    # Prefer warm persistent localhost worker when running/configured; fall back to subprocess.
+    response: dict[str, Any] | None = send_worker_action(payload, timeout_s=timeout_s)
+    used_transport = "persistent_worker" if response is not None else "subprocess"
 
-    try:
-        completed = subprocess.run(
-            [str(env_info["creo_python"]), str(_bridge_script_path())],
-            input=json.dumps(payload),
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            env=sub_env,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return {
-            "ok": False,
-            "error": "creo_timeout",
-            "adapter_id": "mcad_commercial",
-            "suite": "creo",
-            "action": action,
-            "timeout_s": timeout_s,
-            "message": f"Creo COM operation timed out after {timeout_s}s.",
-        }
-    except OSError as exc:
-        return {
-            "ok": False,
-            "error": "creo_subprocess_failed",
-            "adapter_id": "mcad_commercial",
-            "suite": "creo",
-            "action": action,
-            "message": str(exc),
-        }
+    if response is None:
+        sub_env = os.environ.copy()
+        if env_info.get("pro_comm_msg_exe"):
+            sub_env["PRO_COMM_MSG_EXE"] = str(env_info["pro_comm_msg_exe"])
 
-    raw_out = (completed.stdout or "").strip()
-    try:
-        response = json.loads(raw_out) if raw_out else {}
-    except json.JSONDecodeError:
-        return {
-            "ok": False,
-            "error": "invalid_bridge_output",
-            "adapter_id": "mcad_commercial",
-            "suite": "creo",
-            "action": action,
-            "returncode": completed.returncode,
-            "stdout": raw_out[-1000:],
-            "stderr": (completed.stderr or "")[-1000:],
-            "message": "Creo COM helper returned non-JSON output.",
-        }
+        try:
+            completed = subprocess.run(
+                [str(env_info["creo_python"]), str(_bridge_script_path())],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                env=sub_env,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "error": "creo_timeout",
+                "adapter_id": "mcad_commercial",
+                "suite": "creo",
+                "action": action,
+                "timeout_s": timeout_s,
+                "message": f"Creo COM operation timed out after {timeout_s}s.",
+            }
+        except OSError as exc:
+            return {
+                "ok": False,
+                "error": "creo_subprocess_failed",
+                "adapter_id": "mcad_commercial",
+                "suite": "creo",
+                "action": action,
+                "message": str(exc),
+            }
+
+        raw_out = (completed.stdout or "").strip()
+        try:
+            response = json.loads(raw_out) if raw_out else {}
+        except json.JSONDecodeError:
+            return {
+                "ok": False,
+                "error": "invalid_bridge_output",
+                "adapter_id": "mcad_commercial",
+                "suite": "creo",
+                "action": action,
+                "returncode": completed.returncode,
+                "stdout": raw_out[-1000:],
+                "stderr": (completed.stderr or "")[-1000:],
+                "message": "Creo COM helper returned non-JSON output.",
+            }
 
     if not isinstance(response, dict):
         return {
@@ -361,9 +382,9 @@ def run_creo_action(
     response.setdefault("adapter_id", "mcad_commercial")
     response.setdefault("suite", "creo")
     response.setdefault("action", action)
+    response.setdefault("transport", used_transport)
 
     if response.get("ok"):
-        # Index geometry metadata into ModelDbManager when available
         if action in ("get_model_info", "import_step"):
             indexed = _index_creo_model(
                 model_db,
@@ -374,7 +395,6 @@ def run_creo_action(
             if indexed is not None:
                 response["model_db_indexed"] = indexed
 
-        # Validate exported STEP and optionally push to Q-One Desktop Draft
         if action == "export_step" and response.get("output_path"):
             step_check = check_step_file(response["output_path"]).to_dict()
             response["step_check"] = step_check
@@ -391,7 +411,6 @@ def run_creo_action(
                     response["ok"] = False
                     response["error"] = "bridge_sync_failed"
 
-        # Optionally push exported PDF to Q-One Desktop Draft
         if action == "export_pdf" and response.get("output_path") and drawing_id:
             active_bridge = bridge or QOneBridge()
             sync_res = active_bridge.sync_sources_and_push_model(

@@ -12,6 +12,12 @@ from qone_plugin.adapters.mcad_commercial.creo_runner import (
     run_creo_action,
     setup_creo_env,
 )
+from qone_plugin.adapters.mcad_commercial.creo_worker import (
+    DEFAULT_WORKER_PORT,
+    start_creo_worker,
+    stop_creo_worker,
+    worker_status,
+)
 from qone_plugin.core.model_db import ModelDbManager
 
 SUPPORTED_COMMERCIAL_MCAD_SUITES: tuple[str, ...] = (
@@ -80,15 +86,30 @@ class McadCommercialAdapter(EngineeringAdapter):
             regenerate: bool = True,
             save: bool = False,
             launch_viewer: bool = False,
+            color_depth: str = "mono",
             working_dir: str | None = None,
             drawing_id: str | None = None,
             project_id: str | None = None,
             summary: str | None = None,
+            symbol_name: str | None = None,
+            position: list[float] | None = None,
+            height: float | None = None,
+            dim_id: str | None = None,
+            text_values: dict[str, str] | None = None,
+            apply_to_model: bool | None = None,
             timeout_s: float = 60.0,
         ) -> dict[str, Any]:
-            """Inspect, attach, import/assemble, export STEP, or capture viewport in a commercial MCAD session."""
+            """Inspect, attach, import/assemble, create/annotate 2D drawings, export STEP/PDF, or capture viewport."""
             norm_suite = suite.strip().lower()
             if norm_suite == "creo":
+                extra: dict[str, Any] = {
+                    "symbol_name": symbol_name,
+                    "position": position,
+                    "height": height,
+                    "dim_id": dim_id,
+                    "text_values": text_values,
+                    "apply_to_model": apply_to_model,
+                }
                 return run_creo_action(
                     action=action,
                     document_path=document_path,
@@ -105,10 +126,12 @@ class McadCommercialAdapter(EngineeringAdapter):
                     regenerate=regenerate,
                     save=save,
                     launch_viewer=launch_viewer,
+                    color_depth=color_depth,
                     working_dir=working_dir,
                     drawing_id=drawing_id,
                     project_id=project_id,
                     summary=summary,
+                    extra_payload=extra,
                     timeout_s=timeout_s,
                     model_db=model_db,
                 )
@@ -137,6 +160,88 @@ class McadCommercialAdapter(EngineeringAdapter):
             """Inspect or provision a managed pywin32 Python environment for direct PTC Creo COM control."""
             return setup_creo_env(dry_run=dry_run, install=install, venv_dir=venv_dir)
 
+        def _creo_create_drawing(
+            part_path: str | None = None,
+            part_name: str | None = None,
+            drawing_name: str | None = None,
+            format_path: str | None = None,
+            template_name: str = "ms_start-drawing",
+            views: list[str] | None = None,
+            scale: float | None = None,
+            parameters: dict[str, Any] | None = None,
+            show_model_annotations: bool = False,
+            working_dir: str | None = None,
+            save: bool = False,
+            timeout_s: float = 60.0,
+        ) -> dict[str, Any]:
+            """Create a centered, multi-view PTC Creo 2D drawing (.drw) using optional Windchill/local .frm format."""
+            return run_creo_action(
+                action="create_drawing",
+                document_path=part_path,
+                model_name=part_name,
+                parameters=parameters,
+                working_dir=working_dir,
+                save=save,
+                extra_payload={
+                    "part_path": part_path,
+                    "part_name": part_name,
+                    "drawing_name": drawing_name,
+                    "format_path": format_path,
+                    "template_name": template_name,
+                    "views": views,
+                    "scale": scale,
+                    "show_model_annotations": show_model_annotations,
+                },
+                timeout_s=timeout_s,
+                model_db=model_db,
+            )
+
+        def _creo_annotate_drawing(
+            model_name: str | None = None,
+            annotations: list[dict[str, Any]] | None = None,
+            view_titles: list[dict[str, Any]] | None = None,
+            auto_from_layout: bool = True,
+            views: list[str] | None = None,
+            scale: float | None = None,
+            sheet_num: int = 1,
+            save: bool = False,
+            timeout_s: float = 60.0,
+        ) -> dict[str, Any]:
+            """Annotate a Creo 2D drawing with extension/dimension/leader lines and non-interactive DIM_ID2 symbols."""
+            return run_creo_action(
+                action="annotate_drawing",
+                model_name=model_name,
+                save=save,
+                extra_payload={
+                    "annotations": annotations,
+                    "view_titles": view_titles,
+                    "auto_from_layout": auto_from_layout,
+                    "views": views,
+                    "scale": scale,
+                    "sheet_num": sheet_num,
+                },
+                timeout_s=timeout_s,
+                model_db=model_db,
+            )
+
+        def _creo_worker_control(
+            action: str = "status",
+            port: int = DEFAULT_WORKER_PORT,
+        ) -> dict[str, Any]:
+            """Manage the optional persistent localhost PTC Creo COM worker (status, start, stop)."""
+            act = action.strip().lower()
+            if act == "status":
+                return worker_status()
+            if act == "start":
+                return start_creo_worker(port=int(port))
+            if act == "stop":
+                return stop_creo_worker()
+            return {
+                "ok": False,
+                "error": "unsupported_worker_action",
+                "message": f"Unsupported action {action!r}; expected 'status', 'start', or 'stop'.",
+            }
+
         def _creo_execute_python(
             script: str,
             model_name: str | None = None,
@@ -154,11 +259,17 @@ class McadCommercialAdapter(EngineeringAdapter):
         mcp.tool(name="mcad_commercial_status")(_mcad_commercial_status)
         mcp.tool(name="mcad_commercial_session")(_mcad_commercial_session)
         mcp.tool(name="creo_setup")(_creo_setup)
+        mcp.tool(name="creo_create_drawing")(_creo_create_drawing)
+        mcp.tool(name="creo_annotate_drawing")(_creo_annotate_drawing)
+        mcp.tool(name="creo_worker_control")(_creo_worker_control)
         mcp.tool(name="creo_execute_python")(_creo_execute_python)
         return [
             "mcad_commercial_status",
             "mcad_commercial_session",
             "creo_setup",
+            "creo_create_drawing",
+            "creo_annotate_drawing",
+            "creo_worker_control",
             "creo_execute_python",
         ]
 
