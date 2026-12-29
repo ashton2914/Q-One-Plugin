@@ -25,7 +25,8 @@ Use this skill for finite-element analysis (FEA), meshing, modal, buckling, ther
 
 ### Live Creo Material & Macro Control (`creo_simulate_live`)
 - Use `mcad_commercial_session(suite="creo", action="get_material" | "set_material" | "run_macro", ...)` or `cae_run_analysis(solver="creo_simulate_live", model_name=..., material_name=..., macro=..., input_path=...)`.
-- **API Boundary (Honest Reporting)**: PTC's `pfcls` VB API exposes live material assignment, unit systems, and mapkey macros (`Session.RunMacro`), and Creo ships batch `msengine.bat`/`msengine.exe`, `mstruct.bat`, and `mtherm.bat`. Authoring brand-new Creo Simulate loads/constraints from scratch without an `.mdb` requires either a Creo GUI/mapkey macro or C++ Creo TOOLKIT (`ProMech*`).
+- **Crash Guardrail (Verified in Creo 10.0.3.0)**: **Never** call `Session.RunMacro` over async COM to switch workbenches (e.g. `ProCmdSimul` triggers `EXCEPTION_ACCESS_VIOLATION` in `libui_sh` / `libdui_sh`). The bridge blocks `ProCmdSimul`, `ProCmdMech`, and `ProCmdAnsys` by default (`error="unsafe_workbench_macro"`). Switch into Creo Simulate manually in the GUI; replay saved `.mdb` studies headlessly via `msengine`.
+- **API Boundary (Honest Reporting)**: PTC's `pfcls` VB API exposes live material assignment, unit systems, and non-workbench mapkey macros (`Session.RunMacro`), and Creo ships batch `msengine.bat`/`msengine.exe`, `mstruct.bat`, and `mtherm.bat`. Authoring brand-new Creo Simulate loads/constraints from scratch without an `.mdb` requires either a Creo GUI/mapkey macro or C++ Creo TOOLKIT (`ProMech*`).
 
 ## 3. Pre-Solve Geometry Validation (New STEP Work)
 

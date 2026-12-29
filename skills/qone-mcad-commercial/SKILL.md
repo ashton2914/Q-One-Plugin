@@ -39,6 +39,7 @@ Prefer the built-in generic tools over hand-written `creo_execute_python`:
 - `creo_worker_control(action="status" | "start" | "stop", port=18796)`: Start a localhost-only token-authenticated COM worker to reuse the warm Creo connection across rapid multi-step 2D/3D edits. `run_creo_action` automatically routes to it when running and transparently falls back to subprocess if unreachable.
 
 ### Async COM Guardrails (Critical)
+- **Never** run workbench-switching UI macros (`ProCmdSimul`, `ProCmdMech`, `ProCmdAnsys`) via `Session.RunMacro` over async COM (verified Creo 10.0.3.0 `EXCEPTION_ACCESS_VIOLATION` crash in `libui_sh`).
 - **Model-associative `CreateDrawingDimension` recipe (verified non-blocking in Creo 10)**: use `MpfcSelect.CreateModelItemSelection(edge, None)` with `sel.SelView2D = view`, `pfcDimensionSenses` with `pfcEmptyDimensionSense.Create()`, `pfcVector2D` (NOT `pfcPoint2D`) for `TextLocation`, and `pfcDrawingDimCreateInstructions.Create(sels, senses, pt, hint)`. Read `dim.IsAssociative` directly on the returned `IDpfcDimension2D` (do NOT call `drw.IsDimensionAssociative(dim)`, which raises COM Type mismatch).
 - **Always** call `instr.SetGroups(1, None)` (`DETAIL_SYMBOL_GROUP_ALL`) when creating `pfcDetailSymbolInstInstructions` so multi-group symbols never trigger an interactive modal dialog.
 - **Always** activate the drawing window (`drw.Display(); win.Activate()`) before `drw.CreateView(...)`.

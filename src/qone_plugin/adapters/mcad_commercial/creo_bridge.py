@@ -697,6 +697,21 @@ def _dispatch_with_session(
                 "error": "missing_macro",
                 "message": "Provide non-empty Creo mapkey string 'macro' for run_macro.",
             }
+        # Verified Creo 10.0.3.0 crash guardrail: workbench-switching UI macros over async COM
+        # trigger EXCEPTION_ACCESS_VIOLATION in libui_sh / libdui_sh.
+        unsafe_tokens = ("procmdsimul", "procmdmech", "procmdansys")
+        if (not bool(payload.get("allow_unsafe_ui_macro", False))) and any(
+            tok in macro.lower() for tok in unsafe_tokens
+        ):
+            return {
+                "ok": False,
+                "error": "unsafe_workbench_macro",
+                "message": (
+                    "Workbench-switching UI macros (e.g. ProCmdSimul) crash Creo 10's UI thread "
+                    "(libui_sh) over async COM. Switch to Creo Simulate manually in the GUI or "
+                    "replay saved .mdb studies headlessly via cae_run_analysis(solver='creo_simulate')."
+                ),
+            }
         session.RunMacro(macro)
         cur = _safe_attr(session, "CurrentModel")
         return {

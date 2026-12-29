@@ -223,8 +223,24 @@ def test_discover_studies_and_live_material_macro_routing(
         solver="creo_simulate_live",
         model_name="case.prt",
         material_name="AL6061",
-        macro="~ Command `ProCmdSimul`;",
+        macro="~ Command `ProCmdRegenAuto`;",
     )
     assert live["ok"] is True
     assert live["status"] == "live_completed"
     assert [s["action"] for s in seen] == ["set_material", "run_macro"]
+
+
+def test_run_macro_blocks_unsafe_workbench_switches() -> None:
+    from unittest.mock import MagicMock
+    from qone_plugin.adapters.mcad_commercial.creo_bridge import _dispatch_with_session
+
+    fake_session = MagicMock()
+    res = _dispatch_with_session(
+        conn=None,
+        session=fake_session,
+        win32com=None,
+        payload={"action": "run_macro", "macro": "~ Command `ProCmdSimul`;"},
+    )
+    assert res["ok"] is False
+    assert res["error"] == "unsafe_workbench_macro"
+    fake_session.RunMacro.assert_not_called()
