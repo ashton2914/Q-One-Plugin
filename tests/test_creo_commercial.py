@@ -246,3 +246,60 @@ def test_creo_setup_dry_run_and_execute_python_tool_registered(
     server = create_server()
     assert "creo_setup" in server.tools
     assert "creo_execute_python" in server.tools
+
+
+def test_run_creo_action_export_pdf_defaults_silent_and_syncs_qone_bridge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "qone_plugin.adapters.mcad_commercial.creo_runner.probe_creo_environment",
+        _ready_probe,
+    )
+    out_pdf = tmp_path / "drawing.pdf"
+    captured_payload: dict[str, Any] = {}
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        captured_payload.update(json.loads(kwargs.get("input") or "{}"))
+        out_pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        out = {
+            "ok": True,
+            "action": "export_pdf",
+            "model": {"file_name": "iphone18_pro_case_v2.drw", "type": "drawing"},
+            "output_path": str(out_pdf),
+            "launch_viewer": captured_payload.get("launch_viewer", False),
+            "size_bytes": out_pdf.stat().st_size,
+        }
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=json.dumps(out), stderr="")
+
+    monkeypatch.setattr(
+        "qone_plugin.adapters.mcad_commercial.creo_runner.subprocess.run",
+        _fake_run,
+    )
+
+    called_tools: list[str] = []
+
+    def _requester(
+        _url: str, _headers: dict[str, str], raw_body: bytes, _timeout: float
+    ) -> tuple[int, bytes]:
+        body = json.loads(raw_body.decode("utf-8"))
+        called_tools.append(body["params"]["name"])
+        resp = {
+            "jsonrpc": "2.0",
+            "id": body["id"],
+            "result": {"content": [{"type": "text", "text": json.dumps({"ok": True})}], "isError": False},
+        }
+        return 200, json.dumps(resp).encode("utf-8")
+
+    bridge = QOneBridge(url="http://127.0.0.1:47891/mcp", requester=_requester)
+    res = run_creo_action(
+        action="export_pdf",
+        output_path=str(out_pdf),
+        drawing_id="draft-99",
+        bridge=bridge,
+    )
+    assert res["ok"] is True
+    assert captured_payload["launch_viewer"] is False
+    assert res["launch_viewer"] is False
+    assert res["bridge_sync"]["ok"] is True
+    assert "update_draft_drawing2d" in called_tools

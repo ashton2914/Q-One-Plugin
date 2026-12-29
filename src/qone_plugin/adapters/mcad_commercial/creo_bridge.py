@@ -454,6 +454,51 @@ def _handle_action(payload: dict[str, Any]) -> dict[str, Any]:
                 "size_bytes": out_path.stat().st_size if out_path.is_file() else 0,
             }
 
+        if action == "export_pdf":
+            output_raw = payload.get("output_path") or payload.get("pdf_path")
+            if not output_raw:
+                return {
+                    "ok": False,
+                    "error": "missing_output_path",
+                    "message": "Provide 'output_path' for export_pdf.",
+                }
+            model = _find_model(session, payload.get("model_name"))
+            if model is None:
+                return {
+                    "ok": False,
+                    "error": "model_not_found",
+                    "message": "No target model available to export as PDF.",
+                }
+
+            out_path = Path(str(output_raw)).resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            launch_viewer = bool(payload.get("launch_viewer", False))
+
+            pdf_factory = win32com.client.Dispatch("pfcls.pfcPDFExportInstructions")
+            instr = pdf_factory.Create()
+            opts = win32com.client.Dispatch("pfcls.pfcPDFOptions")
+            opt_factory = win32com.client.Dispatch("pfcls.pfcPDFOption")
+            mpfc_arg = win32com.client.Dispatch("pfcls.MpfcArgument")
+
+            # EpfcPDFOptionType.PDFOPT_LAUNCH_VIEWER == 5 (default True in Creo -> force False)
+            launch_opt = opt_factory.Create()
+            launch_opt.OptionType = 5
+            launch_opt.OptionValue = mpfc_arg.CreateBoolArgValue(launch_viewer)
+            opts.Append(launch_opt)
+
+            instr.Options = opts
+            instr.FilePath = str(out_path)
+            model.Export(str(out_path), instr)
+
+            return {
+                "ok": out_path.is_file(),
+                "action": action,
+                "model": _model_summary(model),
+                "output_path": str(out_path),
+                "launch_viewer": launch_viewer,
+                "size_bytes": out_path.stat().st_size if out_path.is_file() else 0,
+            }
+
         if action == "capture_viewport":
             output_raw = payload.get("output_path")
             if not output_raw:

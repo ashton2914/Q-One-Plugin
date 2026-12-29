@@ -28,6 +28,7 @@ SUPPORTED_CREO_ACTIONS: tuple[str, ...] = (
     "import_step",
     "assemble_component",
     "export_step",
+    "export_pdf",
     "capture_viewport",
     "execute_python",
 )
@@ -193,6 +194,7 @@ def run_creo_action(
     display: bool = True,
     regenerate: bool = True,
     save: bool = False,
+    launch_viewer: bool = False,
     working_dir: str | None = None,
     drawing_id: str | None = None,
     project_id: str | None = None,
@@ -291,6 +293,7 @@ def run_creo_action(
         "display": display,
         "regenerate": regenerate,
         "save": save,
+        "launch_viewer": launch_viewer,
         "working_dir": working_dir,
         "connect_timeout_s": min(max(int(timeout_s // 2), 5), 30),
     }
@@ -387,6 +390,20 @@ def run_creo_action(
                 if not sync_res.get("ok"):
                     response["ok"] = False
                     response["error"] = "bridge_sync_failed"
+
+        # Optionally push exported PDF to Q-One Desktop Draft
+        if action == "export_pdf" and response.get("output_path") and drawing_id:
+            active_bridge = bridge or QOneBridge()
+            sync_res = active_bridge.sync_sources_and_push_model(
+                drawing_id=drawing_id,
+                pdf_path=response["output_path"],
+                project_id=project_id,
+                summary=summary or f"Exported 2D PDF from PTC Creo ({(response.get('model') or {}).get('file_name', '')})",
+            )
+            response["bridge_sync"] = sync_res
+            if not sync_res.get("ok"):
+                response["ok"] = False
+                response["error"] = "bridge_sync_failed"
 
     return response
 

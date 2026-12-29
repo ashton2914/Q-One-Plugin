@@ -26,9 +26,15 @@ Use `mcad_commercial_session(suite="creo", action=..., ...)` for structured oper
 - `import_step`: Import a neutral `.step`/`.stp` into Creo as a native `.prt` (or `.asm`), apply named parameters, regenerate, and display/activate it in Creo.
 - `assemble_component`: Assemble a loaded component `.prt` into the active `.asm` at a given `[x, y, z]` translation and optional `3x3` rotation matrix.
 - `export_step`: Export the active/named Creo model to AP214/AP242 `.step`, automatically run `qone_check_step`, and optionally push to a Q-One Desktop Draft via `drawing_id`.
+- `export_pdf`: Silently export the active/named Creo `.drw` (or model) to `.pdf` with `PDFOPT_LAUNCH_VIEWER = False` by default (preventing OS PDF viewer popups), and optionally push to a Q-One Desktop Draft via `drawing_id`.
 - `capture_viewport`: Export a raster image (`.jpg`/`.tif`/`.bmp`) of the active Creo window.
 
 For custom native Creo VB API operations, use `creo_execute_python(script=..., model_name=...)` where `conn`, `session`, `model`, `win32com`, and `result` dict are injected into a bounded subprocess.
+
+### 2D Drawing (`.drw`) Iteration Guardrail
+
+- **Use `capture_viewport` during layout iterations**: When iterating on 2D `.drw` view placement, scaling, section views, or dimension annotations, inspect visual progress via silent `capture_viewport` (`.jpg`) instead of repeatedly exporting PDFs.
+- **Export PDF once at delivery**: Call `export_pdf` (`launch_viewer=False`) only when the `.drw` layout is ready for delivery or Q-One sync. If writing custom `pfcPDFExportInstructions` via `creo_execute_python`, always set `PDFOPT_LAUNCH_VIEWER` (`OptionType = 5`) to `False`.
 
 ## 3. Non-Destructive Session & Q-One Handoff Rules
 
