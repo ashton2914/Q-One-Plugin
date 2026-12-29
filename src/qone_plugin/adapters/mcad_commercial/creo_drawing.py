@@ -1,12 +1,17 @@
-"""Pure-Python 2D drawing layout/ID helpers and PTC Creo pfcls COM 2D handlers.
+"""Pure-Python 2D drawing layout/ID helpers and generic PTC Creo pfcls COM 2D handlers.
 
 Design invariants (verified against live PTC Creo 10.0.3.0 async COM):
+- Keep all defaults 100% vendor- and company-neutral (no hardcoded org templates,
+  PDM server aliases, or proprietary symbol names). Discover templates and symbols
+  from the active Creo session config or caller arguments.
 - Never call ``drw.CreateDrawingDimension(...)`` over async COM (triggers a blocking UI prompt).
 - Always call ``instr.SetGroups(1, None)`` (DETAIL_SYMBOL_GROUP_ALL) on
-  ``pfcDetailSymbolInstInstructions`` before ``CreateDetailItem`` so symbols like ``DIM_ID2``
+  ``pfcDetailSymbolInstInstructions`` before ``CreateDetailItem`` so multi-group symbols
   never open an interactive dialog.
 - Always activate the drawing window (``drw.Display(); win.Activate()``) BEFORE calling
   ``drw.CreateView(...)``.
+- Compute exact on-sheet annotation coordinates from ``view.GetTransform().TransformPoint(pt)``
+  (not assumed layout coordinates) so extension lines align precisely with part edges.
 - Drawing/template names passed to ``CreateDrawingFromTemplate`` must be <= 31 characters.
 - ``pfcDetailEntityInstructions`` has no writable ``.Sheet`` property and ``DetailEntityItem``
   uses ``.Draw()`` (not ``.Show()``).
@@ -29,7 +34,7 @@ _MDL_PART = 1
 _MDL_DRAWING = 2
 _DETAIL_SYM_DEFINITION = 2
 _DETAIL_SYM_INSTANCE = 3
-_ITEM_DIMENSION = 14
+_ITEM_DIMENSION = 10  # Verified EpfcModelItemType.ITEM_DIMENSION in Creo 10
 
 
 # ---------------------------------------------------------------------------
@@ -54,7 +59,7 @@ def assign_dimension_ids(
     sheet_num: int = 1,
     start_seq: int = 1,
 ) -> list[dict[str, Any]]:
-    """Assign Microsoft standard Dimension IDs (``sheet_num * 100 + seq``) to annotations.
+    """Assign sheet-scoped Dimension IDs (``sheet_num * 100 + seq``) to annotations.
 
     Preserves any explicit ``dim_id`` already present and avoids collisions with assigned IDs.
     Returns a new list of shallow-copied dicts.
@@ -93,7 +98,7 @@ def compute_drawing_layout(
 ) -> dict[str, Any]:
     """Compute a centered, non-overlapping 2D drawing view layout for standard sheets.
 
-    Excludes border margins, top-left ASME notes, top-right revision table, and the
+    Excludes border margins, top-left notes, top-right revision table, and the
     bottom-right title block. Picks the largest standard engineering scale fitting inside
     the usable zone (unless ``scale`` is explicitly provided).
     """
@@ -111,20 +116,18 @@ def compute_drawing_layout(
     # Usable zone excluding borders (25 mm), top-left notes, top-right rev table,
     # and bottom-right title block (conservative bounding box).
     margin = min(25.0, sw * 0.04, sh * 0.05)
-    usable_x0 = margin + 34.0  # Extra left room for vertical dimension text + DIM_ID2
+    usable_x0 = margin + 36.0  # Extra left room for vertical dimension text + ID tag
     usable_x1 = sw - margin
-    usable_y0 = margin + 22.0
-    usable_y1 = min(sh - margin, sh * 0.86)  # Stay below top-left notes & rev block
+    usable_y0 = margin + 26.0
+    usable_y1 = min(sh - margin, sh * 0.86)
 
-    # Reserve title-block bottom-right zone when computing full horizontal width of bottom row
     title_block_y_top = sh * 0.25
     title_block_x_left = sw * 0.68
 
-    dim_pad = 28.0
-    view_gap = 46.0
-    iso_gap = 54.0
+    dim_pad = 30.0
+    view_gap = 48.0
+    iso_gap = 56.0
 
-    # Iso bounding footprint factor relative to part extents (orthographic projection of iso matrix)
     iso_factor = 0.82
     iso_unscaled_w = max(px, py, pz) * 0.92 * iso_factor + (px + pz) * 0.35
     iso_unscaled_h = max(px, py, pz) * 0.92 * iso_factor + (py + pz) * 0.45
@@ -151,8 +154,8 @@ def compute_drawing_layout(
             py * sc if any(v in requested for v in ("front", "right", "rear")) else 0.0,
             iso_unscaled_h * iso_sc if "iso" in requested else 0.0,
         )
-        bot_h = (pz * sc + 38.0) if "bottom" in requested else 0.0
-        total_h = main_h + bot_h + (2.0 * dim_pad if bot_h == 0 else dim_pad + 18.0)
+        bot_h = (pz * sc + 42.0) if "bottom" in requested else 0.0
+        total_h = main_h + bot_h + (2.0 * dim_pad if bot_h == 0 else dim_pad + 20.0)
         return total_w, total_h, main_h, bot_h, iso_sc
 
     avail_w = max(80.0, usable_x1 - usable_x0)
@@ -168,20 +171,17 @@ def compute_drawing_layout(
                 chosen_scale = cand
                 break
 
-    total_w, total_h, main_h, bot_h, iso_scale = _layout_dims(chosen_scale)
+    total_w, total_h, main_h, _bot_h, iso_scale = _layout_dims(chosen_scale)
 
-    # Center horizontally & vertically inside usable zone
     content_x0 = usable_x0 + max(0.0, (avail_w - total_w) / 2.0) + dim_pad
-    # Place bottom row first (if present) above usable_y0, then main row centered above it
     block_y0 = usable_y0 + max(0.0, (avail_h - total_h) / 2.0)
     if "bottom" in requested:
-        cy_bottom = block_y0 + (pz * chosen_scale) / 2.0 + 18.0
-        cy_main = cy_bottom + (pz * chosen_scale) / 2.0 + 48.0 + main_h / 2.0
+        cy_bottom = block_y0 + (pz * chosen_scale) / 2.0 + 20.0
+        cy_main = cy_bottom + (pz * chosen_scale) / 2.0 + 52.0 + main_h / 2.0
     else:
         cy_bottom = 0.0
         cy_main = block_y0 + dim_pad + main_h / 2.0
 
-    # Clamp main row top below usable_y1 with dimension clearance
     max_cy_main = usable_y1 - dim_pad - main_h / 2.0
     if cy_main > max_cy_main:
         shift = cy_main - max_cy_main
@@ -189,7 +189,6 @@ def compute_drawing_layout(
         if "bottom" in requested:
             cy_bottom = max(usable_y0 + (pz * chosen_scale) / 2.0 + 8.0, cy_bottom - shift)
 
-    # Compute horizontal X positions left-to-right
     view_specs: dict[str, dict[str, float]] = {}
     view_extents: dict[str, dict[str, float]] = {}
     cursor_x = content_x0
@@ -232,7 +231,6 @@ def compute_drawing_layout(
         iw, ih = iso_unscaled_w * iso_scale, iso_unscaled_h * iso_scale
         iso_cx = min(cursor_x + iw / 2.0, usable_x1 - iw / 2.0 - 8.0)
         iso_cy = cy_main
-        # Keep iso view above the bottom-right title block if it overlaps horizontally
         if iso_cx + iw / 2.0 > title_block_x_left and iso_cy - ih / 2.0 < title_block_y_top:
             iso_cy = min(usable_y1 - ih / 2.0 - 6.0, title_block_y_top + ih / 2.0 + 18.0)
         _register("iso", iso_cx, iso_cy, iw, ih, iso_scale)
@@ -261,11 +259,20 @@ def compute_drawing_layout(
 def _build_default_annotations_from_layout(
     view_extents: dict[str, dict[str, float]],
     part_size: tuple[float, float, float],
+    default_badge: str | None = None,
+    feature_badge: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Generate clean standard overall/feature callouts and view titles from view extents."""
-    px, py, pz = (round(float(part_size[0]), 2), round(float(part_size[1]), 2), round(float(part_size[2]), 2))
+    """Generate standard overall/feature callouts and view titles from exact view extents."""
+    px, py, pz = (
+        round(float(part_size[0]), 2),
+        round(float(part_size[1]), 2),
+        round(float(part_size[2]), 2),
+    )
     annotations: list[dict[str, Any]] = []
     titles: list[dict[str, Any]] = []
+
+    # Generous vertical offset below Creo's auto-generated "SCALE X:Y" label (~14 mm tall)
+    title_gap = 28.0
 
     if "front" in view_extents:
         fb = view_extents["front"]
@@ -276,9 +283,9 @@ def _build_default_annotations_from_layout(
                 "x1": fb["x0"],
                 "x2": fb["x1"],
                 "y_edge": fb["y1"],
-                "y_dim": fb["y1"] + 16.0,
+                "y_dim": fb["y1"] + 18.0,
                 "text": f"{px:.2f} +/-0.15",
-                "badge": "DIM_CRITICAL",
+                "badge": default_badge,
             }
         )
         annotations.append(
@@ -289,10 +296,10 @@ def _build_default_annotations_from_layout(
                 "x_edge": fb["x0"],
                 "x_dim": fb["x0"] - 22.0,
                 "text": f"{py:.2f} +/-0.20",
-                "badge": "DIM_CRITICAL",
+                "badge": default_badge,
             }
         )
-        titles.append({"text": "FRONT VIEW", "x": cx - 16.0, "y": fb["y0"] - 26.0, "height": 3.5})
+        titles.append({"text": "FRONT VIEW", "x": cx - 16.0, "y": fb["y0"] - title_gap, "height": 3.5})
 
     if "right" in view_extents:
         rb = view_extents["right"]
@@ -303,12 +310,12 @@ def _build_default_annotations_from_layout(
                 "x1": rb["x0"],
                 "x2": rb["x1"],
                 "y_edge": rb["y1"],
-                "y_dim": rb["y1"] + 16.0,
+                "y_dim": rb["y1"] + 18.0,
                 "text": f"{pz:.2f} +/-0.15",
-                "badge": "DIM_CRITICAL",
+                "badge": default_badge,
             }
         )
-        titles.append({"text": "RIGHT VIEW", "x": cx - 15.0, "y": rb["y0"] - 26.0, "height": 3.5})
+        titles.append({"text": "RIGHT VIEW", "x": cx - 15.0, "y": rb["y0"] - title_gap, "height": 3.5})
 
     if "rear" in view_extents:
         kb = view_extents["rear"]
@@ -317,15 +324,15 @@ def _build_default_annotations_from_layout(
             {
                 "type": "leader_callout",
                 "tip_x": cx,
-                "tip_y": kb["y1"] - 18.0,
+                "tip_y": kb["y1"] - 14.0,
                 "knee_x": cx,
-                "knee_y": kb["y1"] + 18.0,
+                "knee_y": kb["y1"] + 22.0,
                 "shelf_len": 14.0,
                 "text": "REAR PROFILE (3D BASIC)",
-                "badge": "DIM_TOOLING",
+                "badge": feature_badge,
             }
         )
-        titles.append({"text": "REAR VIEW", "x": cx - 15.0, "y": kb["y0"] - 26.0, "height": 3.5})
+        titles.append({"text": "REAR VIEW", "x": cx - 15.0, "y": kb["y0"] - title_gap, "height": 3.5})
 
     if "bottom" in view_extents:
         bb = view_extents["bottom"]
@@ -334,20 +341,20 @@ def _build_default_annotations_from_layout(
         annotations.append(
             {
                 "type": "leader_callout",
-                "tip_x": bb["x1"] - 10.0,
+                "tip_x": bb["x1"] - 8.0,
                 "tip_y": cy,
                 "knee_x": bb["x1"] + 18.0,
                 "knee_y": cy,
                 "shelf_len": 12.0,
-                "text": "BOTTOM CUTOUTS (SYM)",
+                "text": "BOTTOM PROFILE (SYM)",
             }
         )
-        titles.append({"text": "BOTTOM VIEW", "x": cx - 16.0, "y": bb["y0"] - 18.0, "height": 3.5})
+        titles.append({"text": "BOTTOM VIEW", "x": cx - 16.0, "y": bb["y0"] - 20.0, "height": 3.5})
 
     if "iso" in view_extents:
         ib = view_extents["iso"]
         cx = 0.5 * (ib["x0"] + ib["x1"])
-        titles.append({"text": "ISOMETRIC VIEW", "x": cx - 20.0, "y": ib["y0"] - 22.0, "height": 3.5})
+        titles.append({"text": "ISOMETRIC VIEW", "x": cx - 20.0, "y": ib["y0"] - title_gap, "height": 3.5})
 
     return annotations, titles
 
@@ -406,33 +413,119 @@ def _find_model(session: Any, model_name: str | None) -> Any:
     return None
 
 
-def _get_part_size(model: Any) -> tuple[float, float, float]:
+def _get_part_bbox_3d(model: Any) -> tuple[list[float], list[float]] | None:
     outline = _safe_attr(model, "GeomOutline")
     if outline is not None:
         try:
             # pywin32 CDispatch objects are always callable(), so probe .Item(0) directly.
             p0, p1 = outline.Item(0), outline.Item(1)
             return (
-                max(1.0, abs(float(p1.Item(0)) - float(p0.Item(0)))),
-                max(1.0, abs(float(p1.Item(1)) - float(p0.Item(1)))),
-                max(1.0, abs(float(p1.Item(2)) - float(p0.Item(2)))),
+                [float(p0.Item(0)), float(p0.Item(1)), float(p0.Item(2))],
+                [float(p1.Item(0)), float(p1.Item(1)), float(p1.Item(2))],
             )
         except Exception:
             try:
                 called = outline()
                 p0, p1 = called.Item(0), called.Item(1)
                 return (
-                    max(1.0, abs(float(p1.Item(0)) - float(p0.Item(0)))),
-                    max(1.0, abs(float(p1.Item(1)) - float(p0.Item(1)))),
-                    max(1.0, abs(float(p1.Item(2)) - float(p0.Item(2)))),
+                    [float(p0.Item(0)), float(p0.Item(1)), float(p0.Item(2))],
+                    [float(p1.Item(0)), float(p1.Item(1)), float(p1.Item(2))],
                 )
             except Exception:
                 pass
+    return None
+
+
+def _get_part_size(model: Any) -> tuple[float, float, float]:
+    bbox = _get_part_bbox_3d(model)
+    if bbox is not None:
+        bmin, bmax = bbox
+        return (
+            max(1.0, abs(bmax[0] - bmin[0])),
+            max(1.0, abs(bmax[1] - bmin[1])),
+            max(1.0, abs(bmax[2] - bmin[2])),
+        )
     return (100.0, 100.0, 20.0)
 
 
-def _load_symbol_defs_map(drw: Any) -> dict[str, Any]:
+def _get_view_exact_sheet_box(view: Any, part: Any, win32com: Any) -> dict[str, float] | None:
+    """Compute exact rendered sheet-space bounding box via ``view.GetTransform().TransformPoint``.
+
+    Falls back to ``view.Outline`` if ``GetTransform`` or ``GeomOutline`` is unavailable.
+    """
+    bbox = _get_part_bbox_3d(part)
+    tf = _safe_call(getattr(view, "GetTransform", None))
+    if bbox is not None and tf is not None:
+        bmin, bmax = bbox
+        xs: list[float] = []
+        ys: list[float] = []
+        try:
+            for x in (bmin[0], bmax[0]):
+                for y in (bmin[1], bmax[1]):
+                    for z in (bmin[2], bmax[2]):
+                        pt = _make_pt(win32com, x, y, z)
+                        tp = tf.TransformPoint(pt)
+                        xs.append(float(tp.Item(0)))
+                        ys.append(float(tp.Item(1)))
+            x0, x1 = min(xs), max(xs)
+            y0, y1 = min(ys), max(ys)
+            return {
+                "x0": round(x0, 2),
+                "y0": round(y0, 2),
+                "x1": round(x1, 2),
+                "y1": round(y1, 2),
+                "cx": round(0.5 * (x0 + x1), 2),
+                "cy": round(0.5 * (y0 + y1), 2),
+                "width": round(x1 - x0, 2),
+                "height": round(y1 - y0, 2),
+            }
+        except Exception:
+            pass
+
+    outline = _safe_attr(view, "Outline")
+    if outline is not None:
+        try:
+            p0, p1 = outline.Item(0), outline.Item(1)
+            x0, y0 = float(p0.Item(0)), float(p0.Item(1))
+            x1, y1 = float(p1.Item(0)), float(p1.Item(1))
+            return {
+                "x0": round(min(x0, x1), 2),
+                "y0": round(min(y0, y1), 2),
+                "x1": round(max(x0, x1), 2),
+                "y1": round(max(y0, y1), 2),
+                "cx": round(0.5 * (x0 + x1), 2),
+                "cy": round(0.5 * (y0 + y1), 2),
+                "width": round(abs(x1 - x0), 2),
+                "height": round(abs(y1 - y0), 2),
+            }
+        except Exception:
+            pass
+    return None
+
+
+def _load_symbol_defs_and_prompts(drw: Any) -> tuple[dict[str, Any], dict[str, list[str]]]:
     sym_map: dict[str, Any] = {}
+    prompt_map: dict[str, list[str]] = {}
+
+    insts = _safe_call(getattr(drw, "ListDetailItems", None), _DETAIL_SYM_INSTANCE, 1)
+    if insts is not None:
+        for i in range(int(_safe_attr(insts, "Count", 0) or 0)):
+            si = insts.Item(i)
+            instr = _safe_call(getattr(si, "GetInstructions", None), True)
+            if instr is None:
+                continue
+            sd_ref = _safe_attr(instr, "SymbolDef")
+            sd_instr = _safe_call(getattr(sd_ref, "GetInstructions", None)) if sd_ref else None
+            sname = str(_safe_attr(sd_instr, "Name", "") or "").strip().upper()
+            tvs = _safe_attr(instr, "TextValues")
+            if sname and tvs is not None:
+                prompts = [
+                    str(_safe_attr(tvs.Item(j), "Prompt", ""))
+                    for j in range(int(_safe_attr(tvs, "Count", 0) or 0))
+                ]
+                if prompts:
+                    prompt_map.setdefault(sname, prompts)
+
     sdefs = _safe_call(getattr(drw, "ListDetailItems", None), _DETAIL_SYM_DEFINITION, None)
     if sdefs is not None:
         count = int(_safe_attr(sdefs, "Count", 0) or 0)
@@ -442,19 +535,21 @@ def _load_symbol_defs_map(drw: Any) -> dict[str, Any]:
             name = str(_safe_attr(instr, "Name", "") or "").strip().upper()
             if name:
                 sym_map[name] = sd
-    return sym_map
+    return sym_map, prompt_map
 
 
 def _place_symbol_non_interactive(
     drw: Any,
     win32com: Any,
     sym_map: dict[str, Any],
+    prompt_map: dict[str, list[str]],
     sym_name: str,
     x: float,
     y: float,
     height: float = 4.0,
     dim_id: str | None = None,
     text_values: dict[str, str] | None = None,
+    id_prompts: list[str] | None = None,
 ) -> dict[str, Any]:
     key = sym_name.strip().upper()
     sd = sym_map.get(key)
@@ -476,9 +571,10 @@ def _place_symbol_non_interactive(
     if text_values:
         for k, v in text_values.items():
             values_to_apply[str(k)] = str(v)
-    elif dim_id is not None and key == "DIM_ID2":
-        values_to_apply["XXXX"] = str(dim_id)
-        values_to_apply["XX"] = str(dim_id)
+    elif dim_id is not None:
+        target_prompts = list(id_prompts) if id_prompts else list(prompt_map.get(key, []))
+        for prompt in target_prompts:
+            values_to_apply[str(prompt)] = str(dim_id)
 
     if values_to_apply:
         vts = win32com.client.Dispatch("pfcls.pfcDetailVariantTexts")
@@ -584,6 +680,18 @@ def _retrieve_model_from_path(session: Any, win32com: Any, raw_path: str) -> Any
     return session.RetrieveModel(desc)
 
 
+def _resolve_default_template_name(session: Any) -> str:
+    """Resolve default drawing template basename from Creo config option ``template_drawing``."""
+    vals = _safe_call(getattr(session, "GetConfigOptionValues", None), "template_drawing")
+    if vals is not None and int(_safe_attr(vals, "Count", 0) or 0) > 0:
+        raw = str(vals.Item(0)).strip()
+        if raw:
+            stem = Path(raw.replace("\\", "/")).stem
+            if stem:
+                return sanitize_creo_name(stem, max_len=31)
+    return "empty"
+
+
 # ---------------------------------------------------------------------------
 # Action handlers routed from creo_bridge._dispatch_with_session
 # ---------------------------------------------------------------------------
@@ -669,26 +777,9 @@ def handle_list_symbols(
 ) -> dict[str, Any]:
     drw = _find_model(session, payload.get("model_name"))
     sym_defs: list[dict[str, Any]] = []
-    prompt_map: dict[str, list[str]] = {}
 
     if drw is not None and int(_safe_attr(drw, "Type", -1)) == _MDL_DRAWING:
-        # Collect variant-text prompt names from existing instances
-        insts = _safe_call(getattr(drw, "ListDetailItems", None), _DETAIL_SYM_INSTANCE, 1)
-        if insts is not None:
-            for i in range(int(_safe_attr(insts, "Count", 0) or 0)):
-                si = insts.Item(i)
-                instr = _safe_call(getattr(si, "GetInstructions", None), True)
-                if instr is None:
-                    continue
-                sd_ref = _safe_attr(instr, "SymbolDef")
-                sd_instr = _safe_call(getattr(sd_ref, "GetInstructions", None)) if sd_ref else None
-                sname = str(_safe_attr(sd_instr, "Name", "") or "").upper()
-                tvs = _safe_attr(instr, "TextValues")
-                if sname and tvs is not None:
-                    prompts = [str(_safe_attr(tvs.Item(j), "Prompt", "")) for j in range(int(_safe_attr(tvs, "Count", 0) or 0))]
-                    if prompts:
-                        prompt_map.setdefault(sname, prompts)
-
+        sym_map, prompt_map = _load_symbol_defs_and_prompts(drw)
         sdefs = _safe_call(getattr(drw, "ListDetailItems", None), _DETAIL_SYM_DEFINITION, None)
         if sdefs is not None:
             for i in range(int(_safe_attr(sdefs, "Count", 0) or 0)):
@@ -703,6 +794,7 @@ def handle_list_symbols(
                         "prompts": prompt_map.get(name.upper(), []),
                     }
                 )
+        _ = sym_map
 
     sym_dir_files: list[str] = []
     vals = _safe_call(getattr(session, "GetConfigOptionValues", None), "pro_symbol_dir")
@@ -741,17 +833,19 @@ def handle_place_symbol(
             "error": "invalid_symbol_args",
             "message": "Provide 'symbol_name' and 'position' ([x, y]).",
         }
-    sym_map = _load_symbol_defs_map(drw)
+    sym_map, prompt_map = _load_symbol_defs_and_prompts(drw)
     placed = _place_symbol_non_interactive(
         drw=drw,
         win32com=win32com,
         sym_map=sym_map,
+        prompt_map=prompt_map,
         sym_name=str(sym_name),
         x=float(pos[0]),
         y=float(pos[1]),
         height=float(payload.get("height", 4.0)),
         dim_id=payload.get("dim_id"),
         text_values=payload.get("text_values"),
+        id_prompts=payload.get("id_prompts"),
     )
     if placed.get("ok"):
         _safe_call(getattr(drw, "Regenerate", None))
@@ -884,7 +978,6 @@ def handle_create_drawing(
             "message": "Provide 'part_path' or load a 3D part/assembly in Creo before create_drawing.",
         }
 
-    # Optional format (.frm) from Windchill wtpub:// or local path
     format_path = payload.get("format_path")
     frm = None
     if format_path:
@@ -892,7 +985,12 @@ def handle_create_drawing(
 
     raw_drw_name = payload.get("drawing_name") or f"{Path(str(_safe_attr(part, 'FileName', 'drawing'))).stem}_drw"
     drw_name = sanitize_creo_name(raw_drw_name, max_len=31)
-    template_name = sanitize_creo_name(payload.get("template_name") or "ms_start-drawing", max_len=31)
+    raw_tpl = payload.get("template_name")
+    template_name = (
+        sanitize_creo_name(str(raw_tpl), max_len=31)
+        if raw_tpl
+        else _resolve_default_template_name(session)
+    )
 
     working_dir = payload.get("working_dir")
     if working_dir:
@@ -934,13 +1032,16 @@ def handle_create_drawing(
     sheet_w = float(_safe_attr(sheet_info, "Width", 863.6))
     sheet_h = float(_safe_attr(sheet_info, "Height", 558.8))
 
-    # Clear template placeholder views
     old_views = _safe_call(getattr(drw, "List2DViews", None))
     if old_views is not None:
         for i in range(int(_safe_attr(old_views, "Count", 0) or 0) - 1, -1, -1):
             _safe_call(getattr(old_views.Item(i), "Delete", None), True)
 
+    part_bbox = _get_part_bbox_3d(part)
     part_size = _get_part_size(part)
+    mid_x = 0.5 * (part_bbox[0][0] + part_bbox[1][0]) if part_bbox else 0.0
+    mid_y = 0.5 * (part_bbox[0][1] + part_bbox[1][1]) if part_bbox else 0.0
+
     layout = compute_drawing_layout(
         sheet_w=sheet_w,
         sheet_h=sheet_h,
@@ -974,50 +1075,46 @@ def handle_create_drawing(
 
     v_specs = layout["views"]
     v_front = None
-    created_views: list[str] = []
+    created_views: dict[str, Any] = {}
 
     if "front" in v_specs:
         s = v_specs["front"]
-        vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"], s["cy"]), tf_front)
+        vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"] - mid_x * s["scale"], s["cy"] - mid_y * s["scale"]), tf_front)
         vi.Scale = float(s["scale"])
         v_front = drw.CreateView(vi)
-        created_views.append("front")
+        created_views["front"] = v_front
 
     if "right" in v_specs:
         s = v_specs["right"]
         if v_front is not None:
-            vi = proj_factory.Create(v_front, _make_pt(win32com, s["cx"], s["cy"]))
-            drw.CreateView(vi)
+            vi = proj_factory.Create(v_front, _make_pt(win32com, s["cx"], s["cy"] - mid_y * s["scale"]))
+            created_views["right"] = drw.CreateView(vi)
         else:
-            vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"], s["cy"]), tf_front)
+            vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"], s["cy"] - mid_y * s["scale"]), tf_front)
             vi.Scale = float(s["scale"])
-            drw.CreateView(vi)
-        created_views.append("right")
+            created_views["right"] = drw.CreateView(vi)
 
     if "bottom" in v_specs:
         s = v_specs["bottom"]
         if v_front is not None:
-            vi = proj_factory.Create(v_front, _make_pt(win32com, s["cx"], s["cy"]))
-            drw.CreateView(vi)
+            vi = proj_factory.Create(v_front, _make_pt(win32com, s["cx"] - mid_x * s["scale"], s["cy"]))
+            created_views["bottom"] = drw.CreateView(vi)
         else:
-            vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"], s["cy"]), tf_front)
+            vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"] - mid_x * s["scale"], s["cy"]), tf_front)
             vi.Scale = float(s["scale"])
-            drw.CreateView(vi)
-        created_views.append("bottom")
+            created_views["bottom"] = drw.CreateView(vi)
 
     if "rear" in v_specs:
         s = v_specs["rear"]
-        vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"], s["cy"]), tf_back)
+        vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"] + mid_x * s["scale"], s["cy"] - mid_y * s["scale"]), tf_back)
         vi.Scale = float(s["scale"])
-        drw.CreateView(vi)
-        created_views.append("rear")
+        created_views["rear"] = drw.CreateView(vi)
 
     if "iso" in v_specs:
         s = v_specs["iso"]
         vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"], s["cy"]), tf_iso)
         vi.Scale = float(s["scale"])
-        drw.CreateView(vi)
-        created_views.append("iso")
+        created_views["iso"] = drw.CreateView(vi)
 
     updated_params: list[str] = []
     params = payload.get("parameters")
@@ -1031,6 +1128,12 @@ def handle_create_drawing(
     _safe_call(getattr(drw, "Regenerate", None))
     if win is not None:
         _safe_call(getattr(win, "Repaint", None))
+
+    exact_boxes: dict[str, dict[str, float]] = {}
+    for vname, vobj in created_views.items():
+        box = _get_view_exact_sheet_box(vobj, part, win32com)
+        if box is not None:
+            exact_boxes[vname] = box
 
     saved = False
     if payload.get("save", False):
@@ -1046,11 +1149,41 @@ def handle_create_drawing(
         "template_used": template_name,
         "part_size_mm": [round(v, 3) for v in part_size],
         "layout": layout,
-        "views_created": created_views,
+        "exact_view_boxes": exact_boxes,
+        "views_created": list(created_views.keys()),
         "updated_parameters": updated_params,
         "model_annotations": annotations_info,
         "saved": saved,
     }
+
+
+def _place_id_tag_or_symbol(
+    drw: Any,
+    win32com: Any,
+    sym_map: dict[str, Any],
+    prompt_map: dict[str, list[str]],
+    dim_id: str,
+    x: float,
+    y: float,
+    id_symbol_name: str | None = None,
+    id_prompts: list[str] | None = None,
+    height: float = 4.2,
+) -> None:
+    if id_symbol_name and id_symbol_name.strip().upper() in sym_map:
+        _place_symbol_non_interactive(
+            drw=drw,
+            win32com=win32com,
+            sym_map=sym_map,
+            prompt_map=prompt_map,
+            sym_name=id_symbol_name,
+            x=x,
+            y=y,
+            height=height,
+            dim_id=dim_id,
+            id_prompts=id_prompts,
+        )
+    else:
+        _add_note(drw, win32com, [f"[{dim_id}]"], x - 5.0, y - 1.5, 3.4)
 
 
 def handle_annotate_drawing(
@@ -1070,29 +1203,59 @@ def handle_annotate_drawing(
     sheet_num = int(payload.get("sheet_num", 1))
     annotations = list(payload.get("annotations") or [])
     view_titles = list(payload.get("view_titles") or [])
+    id_symbol_name = payload.get("id_symbol_name")
+    id_prompts = payload.get("id_prompts")
+    default_badge = payload.get("default_badge")
+    feature_badge = payload.get("feature_badge")
 
+    sym_map, prompt_map = _load_symbol_defs_and_prompts(drw)
+
+    # Optional auto-detection of a template symbol that carries variable text prompts
+    if not id_symbol_name and payload.get("auto_detect_id_symbol", False):
+        for sname, prompts in prompt_map.items():
+            if prompts:
+                id_symbol_name = sname
+                break
+
+    exact_boxes_used: dict[str, dict[str, float]] = {}
     if (not annotations) and payload.get("auto_from_layout", True):
         models = _safe_call(getattr(drw, "ListModels", None))
         if models is not None and int(_safe_attr(models, "Count", 0) or 0) > 0:
             part = models.Item(0)
             part_size = _get_part_size(part)
-            sheet_info = drw.GetSheetInfo(sheet_num)
-            layout = compute_drawing_layout(
-                sheet_w=float(_safe_attr(sheet_info, "Width", 863.6)),
-                sheet_h=float(_safe_attr(sheet_info, "Height", 558.8)),
-                part_size=part_size,
-                views=payload.get("views"),
-                scale=payload.get("scale"),
-            )
+            view_names = list(payload.get("views") or DEFAULT_VIEWS)
+            drw_views = _safe_call(getattr(drw, "List2DViews", None))
+            vcount = int(_safe_attr(drw_views, "Count", 0) or 0) if drw_views is not None else 0
+
+            # Measure EXACT on-sheet view geometry using view.GetTransform().TransformPoint(...)
+            for idx, vname in enumerate(view_names):
+                if idx < vcount:
+                    box = _get_view_exact_sheet_box(drw_views.Item(idx), part, win32com)
+                    if box is not None:
+                        exact_boxes_used[vname] = box
+
+            if not exact_boxes_used:
+                sheet_info = drw.GetSheetInfo(sheet_num)
+                layout = compute_drawing_layout(
+                    sheet_w=float(_safe_attr(sheet_info, "Width", 863.6)),
+                    sheet_h=float(_safe_attr(sheet_info, "Height", 558.8)),
+                    part_size=part_size,
+                    views=view_names,
+                    scale=payload.get("scale"),
+                )
+                exact_boxes_used = layout["view_extents"]
+
             auto_ann, auto_titles = _build_default_annotations_from_layout(
-                layout["view_extents"], part_size
+                exact_boxes_used,
+                part_size,
+                default_badge=default_badge,
+                feature_badge=feature_badge,
             )
             annotations = auto_ann
             if not view_titles:
                 view_titles = auto_titles
 
     numbered = assign_dimension_ids(annotations, sheet_num=sheet_num)
-    sym_map = _load_symbol_defs_map(drw)
     line_factory = win32com.client.Dispatch("pfcls.pfcLineDescriptor")
     ent_factory = win32com.client.Dispatch("pfcls.pfcDetailEntityInstructions")
 
@@ -1102,7 +1265,7 @@ def handle_annotate_drawing(
         dim_id = str(item["dim_id"])
         text = str(item.get("text", "")).strip()
         badge = item.get("badge")
-        sym_name = str(item.get("symbol_name") or "DIM_ID2")
+        item_sym = item.get("symbol_name") or id_symbol_name
 
         if atype == "horizontal_dim":
             x1 = float(item["x1"])
@@ -1119,9 +1282,9 @@ def handle_annotate_drawing(
             ty = y_dim + (5.5 if sgn > 0 else -8.0)
             if text:
                 _add_note(drw, win32com, [text], cx - 10.0, ty, 3.6)
-            _place_symbol_non_interactive(drw, win32com, sym_map, sym_name, cx - 22.0, ty + 1.5, 4.2, dim_id=dim_id)
-            if badge:
-                _place_symbol_non_interactive(drw, win32com, sym_map, str(badge), cx - 33.0, ty + 1.5, 3.2)
+            _place_id_tag_or_symbol(drw, win32com, sym_map, prompt_map, dim_id, cx - 22.0, ty + 1.5, item_sym, id_prompts)
+            if badge and str(badge).strip().upper() in sym_map:
+                _place_symbol_non_interactive(drw, win32com, sym_map, prompt_map, str(badge), cx - 33.0, ty + 1.5, 3.2)
 
         elif atype == "vertical_dim":
             y1 = float(item["y1"])
@@ -1138,9 +1301,9 @@ def handle_annotate_drawing(
             tx = x_dim - 44.0 if sgn < 0 else x_dim + 6.0
             if text:
                 _add_note(drw, win32com, [text], tx, cy - 1.5, 3.6)
-            _place_symbol_non_interactive(drw, win32com, sym_map, sym_name, tx - 12.0, cy, 4.2, dim_id=dim_id)
-            if badge:
-                _place_symbol_non_interactive(drw, win32com, sym_map, str(badge), tx - 23.0, cy, 3.2)
+            _place_id_tag_or_symbol(drw, win32com, sym_map, prompt_map, dim_id, tx - 12.0, cy, item_sym, id_prompts)
+            if badge and str(badge).strip().upper() in sym_map:
+                _place_symbol_non_interactive(drw, win32com, sym_map, prompt_map, str(badge), tx - 23.0, cy, 3.2)
 
         else:  # leader_callout
             tip_x = float(item["tip_x"])
@@ -1153,8 +1316,8 @@ def handle_annotate_drawing(
             sx2 = knee_x + shelf_len
             _draw_line(drw, win32com, line_factory, ent_factory, knee_x, knee_y, sx2, knee_y)
             if shelf_len >= 0:
-                if badge:
-                    _place_symbol_non_interactive(drw, win32com, sym_map, str(badge), sx2 + 5.5, knee_y, 3.2)
+                if badge and str(badge).strip().upper() in sym_map:
+                    _place_symbol_non_interactive(drw, win32com, sym_map, prompt_map, str(badge), sx2 + 5.5, knee_y, 3.2)
                     sym_x = sx2 + 16.5
                 else:
                     sym_x = sx2 + 8.5
@@ -1162,12 +1325,12 @@ def handle_annotate_drawing(
             else:
                 txt_x = sx2 - 44.0
                 sym_x = txt_x - 12.0
-                if badge:
-                    _place_symbol_non_interactive(drw, win32com, sym_map, str(badge), sym_x - 11.0, knee_y, 3.2)
+                if badge and str(badge).strip().upper() in sym_map:
+                    _place_symbol_non_interactive(drw, win32com, sym_map, prompt_map, str(badge), sym_x - 11.0, knee_y, 3.2)
             lines = text.splitlines() if text else []
             if lines:
                 _add_note(drw, win32com, lines, txt_x, knee_y - 1.5, 3.4)
-            _place_symbol_non_interactive(drw, win32com, sym_map, sym_name, sym_x, knee_y, 4.2, dim_id=dim_id)
+            _place_id_tag_or_symbol(drw, win32com, sym_map, prompt_map, dim_id, sym_x, knee_y, item_sym, id_prompts)
 
         placed_items.append({"dim_id": dim_id, "type": atype, "text": text, "badge": badge})
 
@@ -1197,6 +1360,8 @@ def handle_annotate_drawing(
         "ok": True,
         "action": "annotate_drawing",
         "drawing": model_summary_fn(drw),
+        "exact_view_boxes": exact_boxes_used,
+        "id_symbol_used": id_symbol_name,
         "annotations_placed": placed_items,
         "view_titles_placed": len(view_titles),
         "saved": saved,

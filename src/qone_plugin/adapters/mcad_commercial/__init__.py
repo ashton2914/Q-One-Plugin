@@ -165,7 +165,7 @@ class McadCommercialAdapter(EngineeringAdapter):
             part_name: str | None = None,
             drawing_name: str | None = None,
             format_path: str | None = None,
-            template_name: str = "ms_start-drawing",
+            template_name: str | None = None,
             views: list[str] | None = None,
             scale: float | None = None,
             parameters: dict[str, Any] | None = None,
@@ -204,10 +204,15 @@ class McadCommercialAdapter(EngineeringAdapter):
             views: list[str] | None = None,
             scale: float | None = None,
             sheet_num: int = 1,
+            id_symbol_name: str | None = None,
+            id_prompts: list[str] | None = None,
+            auto_detect_id_symbol: bool = False,
+            default_badge: str | None = None,
+            feature_badge: str | None = None,
             save: bool = False,
             timeout_s: float = 60.0,
         ) -> dict[str, Any]:
-            """Annotate a Creo 2D drawing with extension/dimension/leader lines and non-interactive DIM_ID2 symbols."""
+            """Annotate a Creo 2D drawing using exact view.GetTransform() boxes and template-defined symbols."""
             return run_creo_action(
                 action="annotate_drawing",
                 model_name=model_name,
@@ -219,6 +224,11 @@ class McadCommercialAdapter(EngineeringAdapter):
                     "views": views,
                     "scale": scale,
                     "sheet_num": sheet_num,
+                    "id_symbol_name": id_symbol_name,
+                    "id_prompts": id_prompts,
+                    "auto_detect_id_symbol": auto_detect_id_symbol,
+                    "default_badge": default_badge,
+                    "feature_badge": feature_badge,
                 },
                 timeout_s=timeout_s,
                 model_db=model_db,

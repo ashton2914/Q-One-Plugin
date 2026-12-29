@@ -1,4 +1,4 @@
-"""Unit tests for Creo 2D drawing layout/helpers, high-level tools, and persistent worker."""
+"""Unit tests for generic Creo 2D drawing layout/helpers, high-level tools, and persistent worker."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import subprocess
 import threading
 import urllib.error
 import urllib.request
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -49,13 +48,13 @@ def _ready_probe() -> dict[str, Any]:
 def test_strip_creo_version_suffix_and_sanitize_name() -> None:
     assert strip_creo_version_suffix(r"C:\Desktop\case.prt.2") == r"C:\Desktop\case.prt"
     assert strip_creo_version_suffix("assy.asm.15") == "assy.asm"
-    assert strip_creo_version_suffix("ms_d-size.frm.4") == "ms_d-size.frm"
+    assert strip_creo_version_suffix("d_size.frm.4") == "d_size.frm"
     assert strip_creo_version_suffix("model.step") == "model.step"
 
-    long_name = "iphone18_case_v5_contour_very_long_drawing_name_exceeds_31"
+    long_name = "sample_housing_contour_very_long_drawing_name_exceeds_31"
     sanitized = sanitize_creo_name(long_name)
     assert len(sanitized) == 31
-    assert sanitized == "iphone18_case_v5_contour_very_l"
+    assert sanitized == "sample_housing_contour_very_lon"
     assert sanitize_creo_name("a b/c@d") == "a_b_c_d"
 
 
@@ -83,7 +82,6 @@ def test_compute_drawing_layout_centers_and_avoids_borders_and_title_block() -> 
         assert ext["x1"] <= uz["x1"] + 1.0, f"{vname} right out of usable zone"
         assert ext["y0"] >= uz["y0"] - 1.0, f"{vname} bottom out of usable zone"
         assert ext["y1"] <= uz["y1"] + 1.0, f"{vname} top out of usable zone"
-    # ISO view stays clear above the bottom-right title block (y > 0.25 * sheet_h)
     iso = layout_d["view_extents"]["iso"]
     if iso["x1"] > 863.6 * 0.68:
         assert iso["y0"] >= 558.8 * 0.25
@@ -142,33 +140,37 @@ def test_new_creo_actions_and_tools_registered_and_routed(
     r1 = server.tools["creo_create_drawing"](
         part_path=r"C:\Desktop\case.prt.2",
         drawing_name="case_dsize",
-        format_path="wtpub://PDMLink/Libraries/Microsoft CAD Standards/Formats/ms_d-size.frm",
+        format_path="wtpub://Windchill/Libraries/Standards/Formats/d_size.frm",
         save=True,
     )
     assert r1["ok"] is True
     assert r1["transport"] == "subprocess"
     assert seen_payloads[-1]["action"] == "create_drawing"
-    assert seen_payloads[-1]["format_path"].startswith("wtpub://PDMLink/")
+    assert seen_payloads[-1]["format_path"].startswith("wtpub://Windchill/")
 
     r2 = server.tools["creo_annotate_drawing"](
         model_name="case_dsize.drw",
         auto_from_layout=True,
         sheet_num=1,
+        id_symbol_name="DIM_BALLOON",
+        default_badge="SYM_CRITICAL",
     )
     assert r2["ok"] is True
     assert seen_payloads[-1]["action"] == "annotate_drawing"
     assert seen_payloads[-1]["auto_from_layout"] is True
+    assert seen_payloads[-1]["id_symbol_name"] == "DIM_BALLOON"
+    assert seen_payloads[-1]["default_badge"] == "SYM_CRITICAL"
 
     r3 = server.tools["mcad_commercial_session"](
         suite="creo",
         action="place_symbol",
         model_name="case_dsize.drw",
-        symbol_name="DIM_ID2",
+        symbol_name="DIM_BALLOON",
         position=[100.0, 200.0],
         dim_id="101",
     )
     assert r3["ok"] is True
-    assert seen_payloads[-1]["symbol_name"] == "DIM_ID2"
+    assert seen_payloads[-1]["symbol_name"] == "DIM_BALLOON"
     assert seen_payloads[-1]["dim_id"] == "101"
 
 
@@ -186,13 +188,11 @@ def test_persistent_worker_http_auth_and_runner_routing(
     t.start()
     base_url = f"http://127.0.0.1:{worker.port}"
     try:
-        # /health requires no token
         with urllib.request.urlopen(f"{base_url}/health", timeout=3.0) as resp:
             assert resp.status == 200
             h = json.loads(resp.read().decode("utf-8"))
             assert h["ok"] is True
 
-        # /action rejects missing/bad token with 401
         bad_req = urllib.request.Request(
             f"{base_url}/action",
             data=json.dumps({"action": "session_info"}).encode("utf-8"),
@@ -203,7 +203,6 @@ def test_persistent_worker_http_auth_and_runner_routing(
             urllib.request.urlopen(bad_req, timeout=3.0)
         assert exc_info.value.code == 401
 
-        # run_creo_action routes through QONE_CREO_WORKER_URL when set
         monkeypatch.setenv("QONE_CREO_WORKER_URL", base_url)
         monkeypatch.setenv("QONE_CREO_WORKER_TOKEN", token)
         monkeypatch.setattr(

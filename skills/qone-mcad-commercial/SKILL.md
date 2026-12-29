@@ -20,8 +20,8 @@ Use this skill when the user requests a commercial desktop or cloud MCAD suite (
 
 ### Session, Windchill & 3D Operations (`mcad_commercial_session`)
 - `list_sessions` / `attach_live` / `session_info`: Non-destructively attach to the open Creo session.
-- `windchill_info`: Inspect authenticated Windchill servers (`PDMLink`), active workspace, and config options (`pro_format_dir`, `pro_symbol_dir`, `template_drawing`, `start_model_dir`).
-- `retrieve_model`: Read-only retrieve a local file (auto-stripping `.1`/`.2` version suffix) or Windchill path (`wtpub://PDMLink/...` / `wtws://PDMLink/...`).
+- `windchill_info`: Inspect authenticated Windchill servers, active workspace, and Creo config options (`pro_format_dir`, `pro_symbol_dir`, `template_drawing`, `start_model_dir`).
+- `retrieve_model`: Read-only retrieve a local file (auto-stripping `.1`/`.2` version suffix) or Windchill path (`wtpub://<server_alias>/...` or `wtws://<server_alias>/...`).
 - `list_models` / `get_model_info`: Inspect loaded models, bounding box, mass/volume, parameters, and features (indexed into `qone_query_model_db`).
 - `import_step` / `assemble_component`: Import `.step` as native `.prt`/`.asm` and assemble into an active `.asm`.
 - `export_step`: Export AP214/AP242 `.step`, run `qone_check_step`, and optionally push to Q-One Desktop via `drawing_id`.
@@ -29,17 +29,17 @@ Use this skill when the user requests a commercial desktop or cloud MCAD suite (
 - `capture_viewport`: Captures 3D raster screenshots (`.jpg`/`.tif`/`.bmp`); **automatically falls back to silent monochrome `export_pdf`** when the active window is a 2D `.drw` drawing.
 
 ### High-Level 2D Drawing (`.drw`) Authoring
-Prefer the built-in tools over hand-written `creo_execute_python`:
-- `creo_create_drawing(part_path, drawing_name, format_path, template_name, views, scale, parameters, show_model_annotations, save)`: Auto-computes a centered, non-overlapping multi-view layout (excluding border margins, notes, revision table, and title block), applies Windchill/local `.frm` format, creates right-handed `FRONT`/`RIGHT`/`BOTTOM`/`REAR`/`ISO` views, and fills title-block parameters.
-- `creo_annotate_drawing(model_name, annotations, view_titles, auto_from_layout, sheet_num, save)`: Draws extension lines, dimension lines, arrowheads, and leader callouts with auto-assigned Microsoft Dimension IDs (`101`, `102`, ...) using template pre-defined `DIM_ID2`, `DIM_CRITICAL`, `DIM_TOOLING`, and `DIM_PROCESS` symbols (forced non-interactive via `SetGroups(1, None)`).
-- `mcad_commercial_session(suite="creo", action="list_symbols" | "place_symbol" | "show_model_annotations" | "set_drawing_params", ...)`: Inspect/place template symbols, show native 3D driving dimensions, and update title-block parameters.
+Prefer the built-in generic tools over hand-written `creo_execute_python`:
+- `creo_create_drawing(part_path, drawing_name, format_path, template_name, views, scale, parameters, show_model_annotations, save)`: Auto-discovers the session's `template_drawing` when `template_name` is omitted, applies optional Windchill/local `.frm` format, centers views inside the usable zone (excluding borders, notes, revision table, and title block), and fills title-block parameters.
+- `creo_annotate_drawing(model_name, annotations, view_titles, auto_from_layout, sheet_num, id_symbol_name, id_prompts, auto_detect_id_symbol, default_badge, feature_badge, save)`: Computes **exact on-sheet view geometry boxes** via `view.GetTransform().TransformPoint(...)`, draws extension lines, dimension lines, arrowheads, and leader callouts, and assigns sheet-scoped Dimension IDs (`101`, `102`, ...). Pass caller/template symbol names discovered via `list_symbols` (forced non-interactive via `SetGroups(1, None)`); omits symbols and falls back to `[101]` plain text when none are specified.
+- `mcad_commercial_session(suite="creo", action="list_symbols" | "place_symbol" | "show_model_annotations" | "set_drawing_params", ...)`: Inspect/place template-defined symbols, show native 3D driving dimensions, and update title-block parameters.
 
 ### Optional Persistent Worker (P2)
 - `creo_worker_control(action="status" | "start" | "stop", port=18796)`: Start a localhost-only token-authenticated COM worker to reuse the warm Creo connection across rapid multi-step 2D/3D edits. `run_creo_action` automatically routes to it when running and transparently falls back to subprocess if unreachable.
 
 ### Async COM Guardrails (Critical)
 - **Never** call `drw.CreateDrawingDimension(...)` over async COM (triggers a blocking UI prompt and `XToolkitCommError`).
-- **Always** call `instr.SetGroups(1, None)` (`DETAIL_SYMBOL_GROUP_ALL`) when creating `pfcDetailSymbolInstInstructions` (prevents `DIM_ID2` interactive dialog hang).
+- **Always** call `instr.SetGroups(1, None)` (`DETAIL_SYMBOL_GROUP_ALL`) when creating `pfcDetailSymbolInstInstructions` so multi-group symbols never trigger an interactive modal dialog.
 - **Always** activate the drawing window (`drw.Display(); win.Activate()`) before `drw.CreateView(...)`.
 - Drawing and template names passed to `CreateDrawingFromTemplate` must be `<= 31` characters.
 - During `.drw` layout iterations, inspect via `capture_viewport` (auto-routes to silent mono PDF) or `export_pdf(launch_viewer=False)`. Never enable `launch_viewer=True` unless the user explicitly asks to open the PDF viewer.
