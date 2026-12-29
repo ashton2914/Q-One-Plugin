@@ -13,6 +13,7 @@ from qone_plugin.adapters.mcad_commercial import McadCommercialAdapter
 from qone_plugin.adapters.mcad_opensource import McadOpensourceAdapter
 from qone_plugin.core.discovery import discover_capabilities
 from qone_plugin.core.model_db import ModelDbManager, ReadOnlyQueryError
+from qone_plugin.core.qone_bridge import QOneBridge
 from qone_plugin.core.registry import AdapterRegistry
 from qone_plugin.core.secrets import get_qone_mcp_api_key, redact_secret
 from qone_plugin.core.stdio_mcp import StdioMcpServer
@@ -158,6 +159,87 @@ def create_server(
             step_path=step_path,
             baseline_step_path=baseline_step_path,
         ).to_dict()
+
+    @mcp.tool()
+    def qone_list_projects() -> dict[str, Any]:
+        """List currently open projects in Q-One Desktop."""
+        return QOneBridge().list_open_projects()
+
+    @mcp.tool()
+    def qone_get_project_overview(project_id: str | None = None) -> dict[str, Any]:
+        """Get project overview including parts, drawing versions, and Draft/Official status."""
+        return QOneBridge().get_project_overview(project_id=project_id)
+
+    @mcp.tool()
+    def qone_list_drafts(project_id: str | None = None) -> dict[str, Any]:
+        """List all Draft drawings across open Q-One Desktop projects."""
+        return QOneBridge().list_drafts(project_id=project_id)
+
+    @mcp.tool()
+    def qone_get_draft_workspace(
+        drawing_id: str,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Inspect DraftWorkspace sources, metadata, and revisions for a Draft drawing."""
+        return QOneBridge().get_draft_workspace(drawing_id=drawing_id, project_id=project_id)
+
+    @mcp.tool()
+    def qone_create_draft(
+        part_id: str | None = None,
+        version: str | None = None,
+        adapter_id: str | None = None,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a new blank Draft drawing in Q-One Desktop."""
+        return QOneBridge().create_draft(
+            part_id=part_id,
+            version=version,
+            adapter_id=adapter_id,
+            project_id=project_id,
+        )
+
+    @mcp.tool()
+    def qone_read_draft_source(
+        drawing_id: str,
+        path: str,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read a UTF-8 parametric source file from a Draft drawing workspace."""
+        return QOneBridge().read_draft_source(
+            drawing_id=drawing_id,
+            path=path,
+            project_id=project_id,
+        )
+
+    @mcp.tool()
+    def qone_write_draft_source(
+        drawing_id: str,
+        path: str,
+        kind: str,
+        content: str,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create or update a UTF-8 parametric source file in a Draft drawing workspace."""
+        return QOneBridge().write_draft_source(
+            drawing_id=drawing_id,
+            path=path,
+            kind=kind,
+            content=content,
+            project_id=project_id,
+        )
+
+    @mcp.tool()
+    def qone_capture_viewport(
+        drawing_id: str,
+        mode: str = "3d",
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Capture a live PNG screenshot of the active 3D or 2D viewport in Q-One Desktop."""
+        return QOneBridge().capture_viewport(
+            drawing_id=drawing_id,
+            mode=mode,
+            project_id=project_id,
+        )
 
     active_registry.register_all_tools(mcp)
     return mcp

@@ -162,6 +162,73 @@ class QOneBridge:
         """Alias for list_open_projects()."""
         return self.list_open_projects()
 
+    def get_project_overview(
+        self,
+        project_id: str | None = None,
+        window_label: str | None = None,
+    ) -> dict[str, Any]:
+        """Get project overview including parts and drawing versions from Q-One Desktop."""
+        args: dict[str, Any] = {}
+        if project_id:
+            args["projectId"] = project_id
+        if window_label:
+            args["windowLabel"] = window_label
+        return self.call_tool("get_project_overview", args)
+
+    def get_draft_workspace(
+        self,
+        drawing_id: str,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Get DraftWorkspace metadata, source files, and revision history for a Draft drawing."""
+        args: dict[str, Any] = {"drawingId": drawing_id}
+        if project_id:
+            args["projectId"] = project_id
+        return self.call_tool("get_draft_workspace", args)
+
+    def read_draft_source(
+        self,
+        drawing_id: str,
+        path: str,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read a UTF-8 parametric source file from a Draft drawing workspace."""
+        args: dict[str, Any] = {"drawingId": drawing_id, "path": path}
+        if project_id:
+            args["projectId"] = project_id
+        return self.call_tool("read_draft_source", args)
+
+    def write_draft_source(
+        self,
+        drawing_id: str,
+        path: str,
+        kind: str,
+        content: str,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create or update a UTF-8 parametric source file in a Draft drawing workspace."""
+        args: dict[str, Any] = {
+            "drawingId": drawing_id,
+            "path": path,
+            "kind": kind,
+            "content": content,
+        }
+        if project_id:
+            args["projectId"] = project_id
+        return self.call_tool("write_draft_source", args)
+
+    def delete_draft_source(
+        self,
+        drawing_id: str,
+        path: str,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Delete a source file from a Draft drawing workspace."""
+        args: dict[str, Any] = {"drawingId": drawing_id, "path": path}
+        if project_id:
+            args["projectId"] = project_id
+        return self.call_tool("delete_draft_source", args)
+
     def list_drafts(
         self,
         project_id: str | None = None,

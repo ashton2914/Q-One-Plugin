@@ -115,6 +115,15 @@ def test_qone_bridge_sends_jsonrpc_with_optional_bearer_token(tmp_path: Path) ->
     assert created["ok"] is True
     assert created["data"]["drawingId"] == "d-new"
 
+    overview = bridge_no_auth.get_project_overview(project_id="p1")
+    assert overview["ok"] is True
+    ws = bridge_no_auth.get_draft_workspace(drawing_id="d1", project_id="p1")
+    assert ws["ok"] is True
+    src_read = bridge_no_auth.read_draft_source(drawing_id="d1", path="src/part.py", project_id="p1")
+    assert src_read["ok"] is True
+    src_del = bridge_no_auth.delete_draft_source(drawing_id="d1", path="src/part.py", project_id="p1")
+    assert src_del["ok"] is True
+
     # Verify JSON-RPC 2.0 envelope, Bearer token, and exact camelCase keys
     first_headers, first_body = captured_requests[0]
     assert first_headers["authorization"] == "Bearer secret-token-123"
