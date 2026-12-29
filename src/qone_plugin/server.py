@@ -28,7 +28,7 @@ def register_default_adapters(
     for adapter in (
         McadOpensourceAdapter(model_db=model_db),
         CotsAdapter(),
-        McadCommercialAdapter(),
+        McadCommercialAdapter(model_db=model_db),
         EcadAdapter(),
         CaeSimulationAdapter(),
     ):

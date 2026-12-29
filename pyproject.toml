@@ -12,6 +12,9 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
+creo = [
+    "pywin32>=306; sys_platform == 'win32'",
+]
 dev = [
     "pytest>=8.0.0",
 ]
