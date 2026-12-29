@@ -189,12 +189,33 @@ def create_server(
         version: str | None = None,
         adapter_id: str | None = None,
         project_id: str | None = None,
+        source_drawing_id: str | None = None,
     ) -> dict[str, Any]:
-        """Create a new blank Draft drawing in Q-One Desktop."""
-        return QOneBridge().create_draft(
+        """Create a new blank Draft drawing or clone an existing drawing into a Draft in Q-One Desktop."""
+        bridge = QOneBridge()
+        if source_drawing_id:
+            return bridge.clone_drawing_to_draft(
+                source_drawing_id=source_drawing_id,
+                version=version,
+                project_id=project_id,
+            )
+        return bridge.create_draft(
             part_id=part_id,
             version=version,
             adapter_id=adapter_id,
+            project_id=project_id,
+        )
+
+    @mcp.tool()
+    def qone_clone_drawing_to_draft(
+        source_drawing_id: str,
+        version: str | None = None,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Clone an existing Official drawing version into a new Draft copy with an optional version label."""
+        return QOneBridge().clone_drawing_to_draft(
+            source_drawing_id=source_drawing_id,
+            version=version,
             project_id=project_id,
         )
 

@@ -77,6 +77,7 @@ def test_server_stdio_subprocess_handles_initialize_tools_list_and_call() -> Non
         "qone_list_drafts",
         "qone_get_draft_workspace",
         "qone_create_draft",
+        "qone_clone_drawing_to_draft",
         "qone_read_draft_source",
         "qone_write_draft_source",
         "qone_capture_viewport",

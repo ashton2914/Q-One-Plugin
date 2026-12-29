@@ -243,6 +243,20 @@ class QOneBridge:
             args["projectId"] = project_id
         return self.call_tool("export_draft_model3d", args)
 
+    def clone_drawing_to_draft(
+        self,
+        source_drawing_id: str,
+        version: str | None = None,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Clone an existing Official or Draft drawing into a new Draft copy."""
+        args: dict[str, Any] = {"sourceDrawingId": source_drawing_id}
+        if version:
+            args["version"] = version
+        if project_id:
+            args["projectId"] = project_id
+        return self.call_tool("clone_drawing_to_draft", args)
+
     def list_drafts(
         self,
         project_id: str | None = None,
