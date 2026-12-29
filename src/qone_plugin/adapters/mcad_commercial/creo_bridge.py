@@ -486,6 +486,15 @@ def _handle_action(payload: dict[str, Any]) -> dict[str, Any]:
             launch_opt.OptionValue = mpfc_arg.CreateBoolArgValue(launch_viewer)
             opts.Append(launch_opt)
 
+            # EpfcPDFOptionType.PDFOPT_COLOR_DEPTH == 1 (PDF_CD_COLOR=0, PDF_CD_GRAY=1, PDF_CD_MONO=2)
+            # Default to monochrome (2) so dark-theme Creo geometry lines never render white-on-white.
+            color_map = {"color": 0, "gray": 1, "mono": 2}
+            color_mode = color_map.get(str(payload.get("color_depth", "mono")).lower(), 2)
+            cd_opt = opt_factory.Create()
+            cd_opt.OptionType = 1
+            cd_opt.OptionValue = mpfc_arg.CreateIntArgValue(color_mode)
+            opts.Append(cd_opt)
+
             instr.Options = opts
             instr.FilePath = str(out_path)
             model.Export(str(out_path), instr)
