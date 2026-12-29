@@ -201,6 +201,7 @@ class McadCommercialAdapter(EngineeringAdapter):
             annotations: list[dict[str, Any]] | None = None,
             view_titles: list[dict[str, Any]] | None = None,
             auto_from_layout: bool = True,
+            associative: bool = True,
             views: list[str] | None = None,
             scale: float | None = None,
             sheet_num: int = 1,
@@ -212,7 +213,7 @@ class McadCommercialAdapter(EngineeringAdapter):
             save: bool = False,
             timeout_s: float = 60.0,
         ) -> dict[str, Any]:
-            """Annotate a Creo 2D drawing using exact view.GetTransform() boxes and template-defined symbols."""
+            """Annotate a Creo 2D drawing with model-associative dimensions and template-defined symbols."""
             return run_creo_action(
                 action="annotate_drawing",
                 model_name=model_name,
@@ -221,6 +222,7 @@ class McadCommercialAdapter(EngineeringAdapter):
                     "annotations": annotations,
                     "view_titles": view_titles,
                     "auto_from_layout": auto_from_layout,
+                    "associative": associative,
                     "views": views,
                     "scale": scale,
                     "sheet_num": sheet_num,

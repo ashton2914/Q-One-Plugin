@@ -15,6 +15,7 @@ from qone_plugin.adapters.mcad_commercial.creo_drawing import (
     assign_dimension_ids,
     compute_drawing_layout,
     sanitize_creo_name,
+    select_extreme_edges_for_view,
     strip_creo_version_suffix,
 )
 from qone_plugin.adapters.mcad_commercial.creo_runner import (
@@ -158,6 +159,7 @@ def test_new_creo_actions_and_tools_registered_and_routed(
     assert r2["ok"] is True
     assert seen_payloads[-1]["action"] == "annotate_drawing"
     assert seen_payloads[-1]["auto_from_layout"] is True
+    assert seen_payloads[-1]["associative"] is True
     assert seen_payloads[-1]["id_symbol_name"] == "DIM_BALLOON"
     assert seen_payloads[-1]["default_badge"] == "SYM_CRITICAL"
 
@@ -218,3 +220,77 @@ def test_persistent_worker_http_auth_and_runner_routing(
         httpd.shutdown()
         httpd.server_close()
         t.join(timeout=2.0)
+
+
+def test_select_extreme_edges_for_view_picks_outer_straight_edges_and_arcs() -> None:
+    edges = [
+        # Outer left/right vertical straight edges (curve_type=2)
+        {"id": 10, "curve_type": 2, "p0": (-37.0, -70.0, 0.0), "p1": (-37.0, 70.0, 0.0)},
+        {"id": 11, "curve_type": 2, "p0": (37.0, -70.0, 0.0), "p1": (37.0, 70.0, 0.0)},
+        # Inner vertical edge (must not beat outer silhouette)
+        {"id": 12, "curve_type": 2, "p0": (-20.0, -40.0, 0.0), "p1": (-20.0, 40.0, 0.0)},
+        # Outer bottom/top horizontal straight edges
+        {"id": 20, "curve_type": 2, "p0": (-30.0, -76.0, 0.0), "p1": (30.0, -76.0, 0.0)},
+        {"id": 21, "curve_type": 2, "p0": (-30.0, 76.0, 0.0), "p1": (30.0, 76.0, 0.0)},
+        # Front/back thickness edges along Z (visible in right view)
+        {"id": 30, "curve_type": 2, "p0": (37.0, -60.0, -7.5), "p1": (37.0, 60.0, -7.5)},
+        {"id": 31, "curve_type": 2, "p0": (37.0, -60.0, 7.5), "p1": (37.0, 60.0, 7.5)},
+        # Corner fillet arc (curve_type=4)
+        {
+            "id": 40,
+            "curve_type": 4,
+            "p0": (30.0, 76.0, 0.0),
+            "p1": (37.0, 69.0, 0.0),
+            "pm": (35.0, 74.0, 0.0),
+            "center": (30.0, 69.0, 0.0),
+            "radius": 7.0,
+        },
+        # Tiny inner arc (smaller prominence)
+        {
+            "id": 41,
+            "curve_type": 4,
+            "p0": (0.0, 0.0, 0.0),
+            "p1": (1.0, 1.0, 0.0),
+            "pm": (0.7, 0.7, 0.0),
+            "center": (0.0, 1.0, 0.0),
+            "radius": 1.0,
+        },
+    ]
+
+    # Front view (identity matrix scaled by 1.5, shifted by (200, 300))
+    mat_front = [
+        [1.5, 0.0, 0.0, 200.0],
+        [0.0, 1.5, 0.0, 300.0],
+        [0.0, 0.0, 1.5, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    sel_front = select_extreme_edges_for_view(edges, mat_front)
+    assert sel_front["horizontal_pair"]["left_edge_id"] == 10
+    assert sel_front["horizontal_pair"]["right_edge_id"] == 11
+    assert sel_front["vertical_pair"]["bottom_edge_id"] == 20
+    assert sel_front["vertical_pair"]["top_edge_id"] == 21
+    assert sel_front["arc_candidates"][0]["id"] == 40
+    assert sel_front["arc_candidates"][0]["radius"] == 7.0
+
+    # Right view (rotated 90 deg around Y so Z -> -X on sheet)
+    mat_right = [
+        [0.0, 0.0, -1.0, 400.0],
+        [0.0, 1.0, 0.0, 300.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    sel_right = select_extreme_edges_for_view(edges, mat_right)
+    assert {
+        sel_right["horizontal_pair"]["left_edge_id"],
+        sel_right["horizontal_pair"]["right_edge_id"],
+    } == {30, 31}
+
+    # Curved-only fallback when no straight vertical edges exist
+    curved_only = [
+        {"id": 50, "curve_type": 5, "p0": (-10.0, 0.0, 0.0), "p1": (-10.0, 20.0, 0.0)},
+        {"id": 51, "curve_type": 5, "p0": (15.0, 0.0, 0.0), "p1": (15.0, 20.0, 0.0)},
+    ]
+    sel_curved = select_extreme_edges_for_view(curved_only, mat_front)
+    assert sel_curved["horizontal_pair"]["left_edge_id"] == 50
+    assert sel_curved["horizontal_pair"]["right_edge_id"] == 51
+

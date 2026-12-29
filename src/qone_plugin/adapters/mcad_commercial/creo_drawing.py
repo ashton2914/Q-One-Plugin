@@ -4,7 +4,14 @@ Design invariants (verified against live PTC Creo 10.0.3.0 async COM):
 - Keep all defaults 100% vendor- and company-neutral (no hardcoded org templates,
   PDM server aliases, or proprietary symbol names). Discover templates and symbols
   from the active Creo session config or caller arguments.
-- Never call ``drw.CreateDrawingDimension(...)`` over async COM (triggers a blocking UI prompt).
+- Real model-associative 2D drawing dimensions work non-blockingly over async COM via
+  ``drw.CreateDrawingDimension(instr)`` using:
+  ``MpfcSelect.CreateModelItemSelection(edge, None)`` with ``sel.SelView2D = view``,
+  ``pfcDimensionSenses`` containing ``pfcEmptyDimensionSense.Create()``,
+  ``pfcVector2D`` (NOT ``pfcPoint2D``) for ``TextLocation``, and
+  ``pfcDrawingDimCreateInstructions.Create(sels, senses, pt, hint)``.
+  Read ``dim.IsAssociative`` directly on the returned ``IDpfcDimension2D`` (do NOT call
+  ``drw.IsDimensionAssociative(dim)``, which raises COM Type mismatch).
 - Always call ``instr.SetGroups(1, None)`` (DETAIL_SYMBOL_GROUP_ALL) on
   ``pfcDetailSymbolInstInstructions`` before ``CreateDetailItem`` so multi-group symbols
   never open an interactive dialog.
@@ -34,7 +41,14 @@ _MDL_PART = 1
 _MDL_DRAWING = 2
 _DETAIL_SYM_DEFINITION = 2
 _DETAIL_SYM_INSTANCE = 3
+_ITEM_EDGE = 2  # EpfcModelItemType.ITEM_EDGE
 _ITEM_DIMENSION = 10  # Verified EpfcModelItemType.ITEM_DIMENSION in Creo 10
+_CURVE_LINE = 2
+_CURVE_ARC = 4
+_CURVE_CIRCLE = 7
+_ORIENTATION_HINT_NONE = 0
+_ORIENTATION_HINT_HORIZONTAL = 1
+_ORIENTATION_HINT_VERTICAL = 2
 
 
 # ---------------------------------------------------------------------------
@@ -359,6 +373,198 @@ def _build_default_annotations_from_layout(
     return annotations, titles
 
 
+def _project_pt_4x4(
+    pt: tuple[float, float, float] | list[float],
+    mat: list[list[float]],
+) -> tuple[float, float]:
+    """Transform a 3D point into 2D sheet coordinates using a 4x4 row-major matrix."""
+    x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
+    sx = mat[0][0] * x + mat[0][1] * y + mat[0][2] * z + mat[0][3]
+    sy = mat[1][0] * x + mat[1][1] * y + mat[1][2] * z + mat[1][3]
+    return (sx, sy)
+
+
+def select_extreme_edges_for_view(
+    edge_records: list[dict[str, Any]],
+    transform_4x4: list[list[float]],
+) -> dict[str, Any]:
+    """Select outer silhouette edges (for linear dims) and prominent arc/circle edges.
+
+    Each entry in ``edge_records`` is a plain dict with:
+    - ``id``: int Creo edge ID
+    - ``curve_type``: int (2=line, 4=arc, 7=circle, other)
+    - ``p0``, ``p1``: 3D endpoint tuples/lists ``(x, y, z)``
+    - ``pm``: optional 3D midpoint ``(x, y, z)``
+    - ``center``: optional 3D arc/circle center
+    - ``radius``: optional float radius
+    """
+    projected: list[dict[str, Any]] = []
+    min_sx = float("inf")
+    max_sx = float("-inf")
+    min_sy = float("inf")
+    max_sy = float("-inf")
+
+    for rec in edge_records:
+        try:
+            eid = int(rec["id"])
+            p0 = rec["p0"]
+            p1 = rec["p1"]
+        except (KeyError, TypeError, ValueError):
+            continue
+        sp0 = _project_pt_4x4(p0, transform_4x4)
+        sp1 = _project_pt_4x4(p1, transform_4x4)
+        pm = rec.get("pm")
+        spm = (
+            _project_pt_4x4(pm, transform_4x4)
+            if pm is not None
+            else (0.5 * (sp0[0] + sp1[0]), 0.5 * (sp0[1] + sp1[1]))
+        )
+
+        e_min_x = min(sp0[0], sp1[0], spm[0])
+        e_max_x = max(sp0[0], sp1[0], spm[0])
+        e_min_y = min(sp0[1], sp1[1], spm[1])
+        e_max_y = max(sp0[1], sp1[1], spm[1])
+        min_sx = min(min_sx, e_min_x)
+        max_sx = max(max_sx, e_max_x)
+        min_sy = min(min_sy, e_min_y)
+        max_sy = max(max_sy, e_max_y)
+
+        ctype = int(rec.get("curve_type", -1))
+        radius = rec.get("radius")
+        center = rec.get("center")
+        sc = _project_pt_4x4(center, transform_4x4) if center is not None else None
+
+        projected.append(
+            {
+                "id": eid,
+                "curve_type": ctype,
+                "sp0": sp0,
+                "sp1": sp1,
+                "spm": spm,
+                "dx": abs(sp1[0] - sp0[0]),
+                "dy": abs(sp1[1] - sp0[1]),
+                "mid_x": 0.5 * (sp0[0] + sp1[0]),
+                "mid_y": 0.5 * (sp0[1] + sp1[1]),
+                "min_x": e_min_x,
+                "max_x": e_max_x,
+                "min_y": e_min_y,
+                "max_y": e_max_y,
+                "radius": float(radius) if radius is not None else None,
+                "center_2d": sc,
+            }
+        )
+
+    if not projected:
+        return {
+            "bounds": None,
+            "horizontal_pair": None,
+            "vertical_pair": None,
+            "horizontal_candidates": [],
+            "vertical_candidates": [],
+            "arc_candidates": [],
+        }
+
+    span_x = max(0.0, max_sx - min_sx)
+    span_y = max(0.0, max_sy - min_sy)
+    tol_x = max(1.5, span_x * 0.03)
+    tol_y = max(1.5, span_y * 0.03)
+
+    # Vertical straight edges in sheet space measure horizontal span (left/right).
+    vert_straight = [
+        e for e in projected if e["curve_type"] == _CURVE_LINE and e["dx"] <= 0.5 and e["dy"] >= 1.0
+    ]
+    left_straight = [e for e in vert_straight if (e["mid_x"] - min_sx) <= tol_x]
+    right_straight = [e for e in vert_straight if (max_sx - e["mid_x"]) <= tol_x]
+    left_straight.sort(key=lambda e: (round(e["mid_x"] - min_sx, 2), -e["dy"]))
+    right_straight.sort(key=lambda e: (round(max_sx - e["mid_x"], 2), -e["dy"]))
+
+    if not left_straight:
+        left_straight = sorted(projected, key=lambda e: (e["min_x"], -e["dy"]))[:3]
+    if not right_straight:
+        right_straight = sorted(projected, key=lambda e: (-e["max_x"], -e["dy"]))[:3]
+
+    # Horizontal straight edges in sheet space measure vertical span (bottom/top).
+    horiz_straight = [
+        e for e in projected if e["curve_type"] == _CURVE_LINE and e["dy"] <= 0.5 and e["dx"] >= 1.0
+    ]
+    bottom_straight = [e for e in horiz_straight if (e["mid_y"] - min_sy) <= tol_y]
+    top_straight = [e for e in horiz_straight if (max_sy - e["mid_y"]) <= tol_y]
+    bottom_straight.sort(key=lambda e: (round(e["mid_y"] - min_sy, 2), -e["dx"]))
+    top_straight.sort(key=lambda e: (round(max_sy - e["mid_y"], 2), -e["dx"]))
+
+    if not bottom_straight:
+        bottom_straight = sorted(projected, key=lambda e: (e["min_y"], -e["dx"]))[:3]
+    if not top_straight:
+        top_straight = sorted(projected, key=lambda e: (-e["max_y"], -e["dx"]))[:3]
+
+    horiz_pair: dict[str, Any] | None = None
+    h_cands: list[tuple[int, int]] = []
+    for le in left_straight[:3]:
+        for re_ in right_straight[:3]:
+            if le["id"] != re_["id"]:
+                h_cands.append((le["id"], re_["id"]))
+    if h_cands:
+        l0, r0 = h_cands[0]
+        horiz_pair = {
+            "left_edge_id": l0,
+            "right_edge_id": r0,
+            "span_x": round(span_x, 3),
+        }
+
+    vert_pair: dict[str, Any] | None = None
+    v_cands: list[tuple[int, int]] = []
+    for be in bottom_straight[:3]:
+        for te in top_straight[:3]:
+            if be["id"] != te["id"]:
+                v_cands.append((be["id"], te["id"]))
+    if v_cands:
+        b0, t0 = v_cands[0]
+        vert_pair = {
+            "bottom_edge_id": b0,
+            "top_edge_id": t0,
+            "span_y": round(span_y, 3),
+        }
+
+    # Prominent arcs/circles (prefer outer corner fillets with visible radius)
+    arcs: list[dict[str, Any]] = []
+    cx_v = 0.5 * (min_sx + max_sx)
+    cy_v = 0.5 * (min_sy + max_sy)
+    for e in projected:
+        if e["curve_type"] in (_CURVE_ARC, _CURVE_CIRCLE) and e["radius"] is not None and e["radius"] > 0.5:
+            dist_norm = math.hypot(e["spm"][0] - cx_v, e["spm"][1] - cy_v)
+            arcs.append(
+                {
+                    "id": e["id"],
+                    "curve_type": e["curve_type"],
+                    "radius": round(e["radius"], 4),
+                    "center_2d": (
+                        [round(e["center_2d"][0], 2), round(e["center_2d"][1], 2)]
+                        if e["center_2d"]
+                        else None
+                    ),
+                    "mid_2d": [round(e["spm"][0], 2), round(e["spm"][1], 2)],
+                    "_score": (round(dist_norm, 2), round(e["radius"], 3)),
+                }
+            )
+    arcs.sort(key=lambda a: a["_score"], reverse=True)
+    for a in arcs:
+        a.pop("_score", None)
+
+    return {
+        "bounds": {
+            "x0": round(min_sx, 2),
+            "y0": round(min_sy, 2),
+            "x1": round(max_sx, 2),
+            "y1": round(max_sy, 2),
+        },
+        "horizontal_pair": horiz_pair,
+        "vertical_pair": vert_pair,
+        "horizontal_candidates": h_cands,
+        "vertical_candidates": v_cands,
+        "arc_candidates": arcs[:12],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Creo pfcls COM helpers (Windows-only at runtime)
 # ---------------------------------------------------------------------------
@@ -501,6 +707,221 @@ def _get_view_exact_sheet_box(view: Any, part: Any, win32com: Any) -> dict[str, 
         except Exception:
             pass
     return None
+
+
+def _read_transform_matrix_4x4(view: Any) -> list[list[float]] | None:
+    """Read a Creo view transform into a standard 4x4 matrix (translation in col 3).
+
+    Note: ``pfcTransform3D.Matrix`` uses row-vector convention (translation in row 3),
+    so we transpose it when converting to ``mat @ [x, y, z, 1]`` convention.
+    """
+    tf = _safe_call(getattr(view, "GetTransform", None))
+    if tf is None:
+        return None
+    mat_obj = _safe_attr(tf, "Matrix")
+    if mat_obj is None:
+        mat_obj = _safe_call(getattr(tf, "GetMatrix", None))
+    if mat_obj is None:
+        return None
+    rows: list[list[float]] = []
+    try:
+        raw = [[float(mat_obj.Item(r, c)) for c in range(4)] for r in range(4)]
+        # Detect Creo row-vector translation (row 3 non-zero, col 3 zero) and transpose
+        col3_zero = abs(raw[0][3]) < 1e-9 and abs(raw[1][3]) < 1e-9 and abs(raw[2][3]) < 1e-9
+        row3_nz = abs(raw[3][0]) > 1e-9 or abs(raw[3][1]) > 1e-9 or abs(raw[3][2]) > 1e-9
+        if col3_zero and row3_nz:
+            rows = [[raw[c][r] for c in range(4)] for r in range(4)]
+        else:
+            rows = raw
+        return rows
+    except Exception:
+        return None
+
+
+def _pt_seq_to_tuple(pt: Any) -> tuple[float, float, float] | None:
+    if pt is None:
+        return None
+    try:
+        return (float(pt.Item(0)), float(pt.Item(1)), float(pt.Item(2)))
+    except Exception:
+        return None
+
+
+def _extract_part_edge_descriptors(part: Any) -> tuple[list[dict[str, Any]], dict[int, Any]]:
+    """Extract lightweight 3D curve descriptors once per part for fast projection/selection."""
+    records: list[dict[str, Any]] = []
+    edge_map: dict[int, Any] = {}
+    edges = _safe_call(getattr(part, "ListItems", None), _ITEM_EDGE)
+    if edges is None:
+        return records, edge_map
+    count = int(_safe_attr(edges, "Count", 0) or 0)
+    for i in range(count):
+        e = edges.Item(i)
+        eid = _safe_attr(e, "Id")
+        if eid is None:
+            continue
+        eid_int = int(eid)
+        edge_map[eid_int] = e
+        rec: dict[str, Any] = {"id": eid_int, "curve_type": -1}
+        cd = _safe_call(getattr(e, "GetCurveDescriptor", None))
+        ctype = int(_safe_call(getattr(cd, "GetCurveType", None), default=-1)) if cd is not None else -1
+        rec["curve_type"] = ctype
+
+        if ctype == _CURVE_LINE:
+            p0 = _pt_seq_to_tuple(_safe_attr(cd, "End1"))
+            p1 = _pt_seq_to_tuple(_safe_attr(cd, "End2"))
+            if p0 is not None and p1 is not None:
+                rec["p0"] = p0
+                rec["p1"] = p1
+                rec["pm"] = (0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2]))
+                records.append(rec)
+                continue
+        elif ctype == _CURVE_ARC:
+            center = _pt_seq_to_tuple(_safe_attr(cd, "Center"))
+            radius = _safe_attr(cd, "Radius")
+            v1 = _pt_seq_to_tuple(_safe_attr(cd, "Vector1"))
+            v2 = _pt_seq_to_tuple(_safe_attr(cd, "Vector2"))
+            a0 = _safe_attr(cd, "StartAngle")
+            a1 = _safe_attr(cd, "EndAngle")
+            if center is not None and radius is not None:
+                rad = float(radius)
+                if v1 is not None and v2 is not None and a0 is not None and a1 is not None:
+                    sa, ea = float(a0), float(a1)
+                    ma = 0.5 * (sa + ea)
+
+                    def _arc_pt(ang: float) -> tuple[float, float, float]:
+                        ca, s_a = math.cos(ang), math.sin(ang)
+                        return (
+                            center[0] + rad * (ca * v1[0] + s_a * v2[0]),
+                            center[1] + rad * (ca * v1[1] + s_a * v2[1]),
+                            center[2] + rad * (ca * v1[2] + s_a * v2[2]),
+                        )
+
+                    p0, pm, p1 = _arc_pt(sa), _arc_pt(ma), _arc_pt(ea)
+                else:
+                    p0 = pm = p1 = center
+                rec["p0"] = p0
+                rec["p1"] = p1
+                rec["pm"] = pm
+                rec["center"] = center
+                rec["radius"] = rad
+                records.append(rec)
+                continue
+        elif ctype == _CURVE_CIRCLE:
+            center = _pt_seq_to_tuple(_safe_attr(cd, "Center"))
+            radius = _safe_attr(cd, "Radius")
+            if center is not None and radius is not None:
+                rad = float(radius)
+                rec["p0"] = center
+                rec["p1"] = center
+                rec["pm"] = center
+                rec["center"] = center
+                rec["radius"] = rad
+                records.append(rec)
+                continue
+        # Skip spline/other curves during fast descriptor pass to avoid slow Eval3DData loops
+        continue
+    return records, edge_map
+
+
+def _create_associative_dimension(
+    drw: Any,
+    win32com: Any,
+    view: Any,
+    items: list[Any],
+    text_x: float,
+    text_y: float,
+    orientation_hint: int = _ORIENTATION_HINT_NONE,
+    tol_sym: float | None = None,
+    tol_plus: float | None = None,
+    tol_minus: float | None = None,
+    prefix: str | None = None,
+    suffix: str | None = None,
+) -> dict[str, Any]:
+    """Create a true model-associative Creo 2D drawing dimension via ``CreateDrawingDimension``.
+
+    Requires ``pfcls.pfcVector2D`` for ``TextLocation`` and ``pfcls.pfcEmptyDimensionSense``
+    for ``Senses``. Reads ``dim.IsAssociative`` directly on the returned ``IDpfcDimension2D``.
+    """
+    if not items:
+        return {"ok": False, "associative": False, "error": "no_attachment_items"}
+    try:
+        sel_util = win32com.client.Dispatch("pfcls.MpfcSelect")
+        sels = win32com.client.Dispatch("pfcls.pfcSelections")
+        senses = win32com.client.Dispatch("pfcls.pfcDimensionSenses")
+        empty_sense = win32com.client.Dispatch("pfcls.pfcEmptyDimensionSense").Create()
+
+        for item in items:
+            sel = sel_util.CreateModelItemSelection(item, None)
+            sel.SelView2D = view
+            sels.Append(sel)
+            senses.Append(empty_sense)
+
+        pt = win32com.client.Dispatch("pfcls.pfcVector2D")
+        pt.Set(0, float(text_x))
+        pt.Set(1, float(text_y))
+
+        instr = win32com.client.Dispatch("pfcls.pfcDrawingDimCreateInstructions").Create(
+            sels, senses, pt, int(orientation_hint)
+        )
+        dim = drw.CreateDrawingDimension(instr)
+        if dim is None:
+            return {"ok": False, "associative": False, "error": "create_returned_none"}
+
+        # CRITICAL: Bind displaying view AND pass pfcDrawingDimensionShowInstructions
+        # so IsDisplayed=True and DimValue reflects true unscaled 3D model units.
+        try:
+            show_instr = win32com.client.Dispatch("pfcls.pfcDrawingDimensionShowInstructions").Create(view, None)
+            dim.Show(show_instr)
+        except Exception:
+            pass
+        _safe_call(getattr(drw, "SetViewDisplaying", None), dim, view)
+        try:
+            dim.Location = _make_pt(win32com, text_x, text_y, 0.0)
+        except Exception:
+            pass
+        _safe_call(getattr(drw, "Regenerate", None))
+
+        if tol_sym is not None:
+            try:
+                tol = win32com.client.Dispatch("pfcls.pfcDimTolSymmetric").Create(float(tol_sym))
+                dim.SetTolerance(tol)
+            except Exception:
+                pass
+        elif tol_plus is not None and tol_minus is not None:
+            try:
+                tol = win32com.client.Dispatch("pfcls.pfcDimTolPlusMinus").Create(
+                    float(tol_plus), float(tol_minus)
+                )
+                dim.SetTolerance(tol)
+            except Exception:
+                pass
+
+        if prefix or suffix:
+            try:
+                seq = win32com.client.Dispatch("pfcls.pfcStringSeq")
+                if prefix:
+                    seq.Append(str(prefix))
+                seq.Append("@D")
+                if suffix:
+                    seq.Append(str(suffix))
+                dim.Texts = seq
+            except Exception:
+                pass
+
+        is_assoc = bool(_safe_attr(dim, "IsAssociative", False))
+        sym = str(_safe_attr(dim, "Symbol", "") or "")
+        val = float(_safe_attr(dim, "DimValue", 0.0) or 0.0)
+        did = int(_safe_attr(dim, "Id", -1))
+        return {
+            "ok": True,
+            "associative": is_assoc,
+            "symbol": sym,
+            "dim_value": round(val, 4),
+            "creo_id": did,
+        }
+    except Exception as exc:
+        return {"ok": False, "associative": False, "error": str(exc)}
 
 
 def _load_symbol_defs_and_prompts(drw: Any) -> tuple[dict[str, Any], dict[str, list[str]]]:
@@ -894,7 +1315,7 @@ def handle_set_drawing_params(
 
 def handle_show_model_annotations(
     session: Any,
-    _win32com: Any,
+    win32com: Any,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     drw = _find_model(session, payload.get("model_name"))
@@ -927,17 +1348,21 @@ def handle_show_model_annotations(
         }
 
     shown = 0
+    already_shown = 0
     views = _safe_call(getattr(drw, "List2DViews", None))
     vcount = int(_safe_attr(views, "Count", 0) or 0) if views is not None else 0
+    show_factory = win32com.client.Dispatch("pfcls.pfcDrawingDimensionShowInstructions")
     for i in range(dim_count):
         dim_item = dims.Item(i)
+        if _safe_call(getattr(drw, "IsDimensionShown", None), dim_item, default=False):
+            already_shown += 1
+            continue
         for vi in range(vcount):
             try:
                 view = views.Item(vi)
-                if _safe_call(getattr(dim_item, "IsShown", None), view, default=False):
-                    break
-                res = _safe_call(getattr(drw, "ShowModelAnnotation", None), dim_item, view)
-                if res is not None:
+                show_instr = show_factory.Create(view, None)
+                dim_item.Show(show_instr)
+                if _safe_call(getattr(drw, "IsDimensionShown", None), dim_item, default=False):
                     shown += 1
                     break
             except Exception:
@@ -949,6 +1374,7 @@ def handle_show_model_annotations(
         "mode": "native_model_dimensions",
         "model_dim_count": dim_count,
         "shown_count": shown,
+        "already_shown_count": already_shown,
     }
 
 
@@ -1201,6 +1627,7 @@ def handle_annotate_drawing(
         }
 
     sheet_num = int(payload.get("sheet_num", 1))
+    associative = bool(payload.get("associative", True))
     annotations = list(payload.get("annotations") or [])
     view_titles = list(payload.get("view_titles") or [])
     id_symbol_name = payload.get("id_symbol_name")
@@ -1217,55 +1644,267 @@ def handle_annotate_drawing(
                 id_symbol_name = sname
                 break
 
+    models = _safe_call(getattr(drw, "ListModels", None))
+    part = models.Item(0) if (models is not None and int(_safe_attr(models, "Count", 0) or 0) > 0) else None
+    view_names = list(payload.get("views") or DEFAULT_VIEWS)
+    drw_views = _safe_call(getattr(drw, "List2DViews", None))
+    vcount = int(_safe_attr(drw_views, "Count", 0) or 0) if drw_views is not None else 0
+    view_objs: dict[str, Any] = {}
+    view_mats: dict[str, list[list[float]]] = {}
     exact_boxes_used: dict[str, dict[str, float]] = {}
-    if (not annotations) and payload.get("auto_from_layout", True):
-        models = _safe_call(getattr(drw, "ListModels", None))
-        if models is not None and int(_safe_attr(models, "Count", 0) or 0) > 0:
-            part = models.Item(0)
-            part_size = _get_part_size(part)
-            view_names = list(payload.get("views") or DEFAULT_VIEWS)
-            drw_views = _safe_call(getattr(drw, "List2DViews", None))
-            vcount = int(_safe_attr(drw_views, "Count", 0) or 0) if drw_views is not None else 0
 
-            # Measure EXACT on-sheet view geometry using view.GetTransform().TransformPoint(...)
-            for idx, vname in enumerate(view_names):
-                if idx < vcount:
-                    box = _get_view_exact_sheet_box(drw_views.Item(idx), part, win32com)
-                    if box is not None:
-                        exact_boxes_used[vname] = box
+    if part is not None:
+        for idx, vname in enumerate(view_names):
+            if idx < vcount:
+                vobj = drw_views.Item(idx)
+                view_objs[vname] = vobj
+                box = _get_view_exact_sheet_box(vobj, part, win32com)
+                if box is not None:
+                    exact_boxes_used[vname] = box
+                mat = _read_transform_matrix_4x4(vobj)
+                if mat is not None:
+                    view_mats[vname] = mat
 
-            if not exact_boxes_used:
-                sheet_info = drw.GetSheetInfo(sheet_num)
-                layout = compute_drawing_layout(
-                    sheet_w=float(_safe_attr(sheet_info, "Width", 863.6)),
-                    sheet_h=float(_safe_attr(sheet_info, "Height", 558.8)),
-                    part_size=part_size,
-                    views=view_names,
-                    scale=payload.get("scale"),
-                )
-                exact_boxes_used = layout["view_extents"]
+    edge_records: list[dict[str, Any]] = []
+    edge_map: dict[int, Any] = {}
+    need_edges = associative and part is not None and (
+        ((not annotations) and payload.get("auto_from_layout", True))
+        or any(bool(a.get("edge_ids")) for a in annotations)
+    )
+    if need_edges:
+        edge_records, edge_map = _extract_part_edge_descriptors(part)
 
-            auto_ann, auto_titles = _build_default_annotations_from_layout(
+    if (not annotations) and payload.get("auto_from_layout", True) and part is not None:
+        part_size = _get_part_size(part)
+        if not exact_boxes_used:
+            sheet_info = drw.GetSheetInfo(sheet_num)
+            layout = compute_drawing_layout(
+                sheet_w=float(_safe_attr(sheet_info, "Width", 863.6)),
+                sheet_h=float(_safe_attr(sheet_info, "Height", 558.8)),
+                part_size=part_size,
+                views=view_names,
+                scale=payload.get("scale"),
+            )
+            exact_boxes_used = layout["view_extents"]
+
+        if associative and edge_records:
+            auto_ann: list[dict[str, Any]] = []
+            title_gap = 28.0
+            auto_titles: list[dict[str, Any]] = []
+
+            if "front" in exact_boxes_used and "front" in view_mats:
+                fb = exact_boxes_used["front"]
+                sel_front = select_extreme_edges_for_view(edge_records, view_mats["front"])
+                cx = 0.5 * (fb["x0"] + fb["x1"])
+                cy = 0.5 * (fb["y0"] + fb["y1"])
+                if sel_front["horizontal_candidates"]:
+                    auto_ann.append(
+                        {
+                            "type": "associative_linear",
+                            "view_name": "front",
+                            "edge_candidates": sel_front["horizontal_candidates"],
+                            "orientation_hint": _ORIENTATION_HINT_HORIZONTAL,
+                            "text_x": cx,
+                            "text_y": fb["y1"] + 22.0,
+                            "tol_sym": 0.15,
+                            "badge": default_badge,
+                            "tag_dx": 0.0,
+                            "tag_dy": 10.0,
+                        }
+                    )
+                if sel_front["vertical_candidates"]:
+                    auto_ann.append(
+                        {
+                            "type": "associative_linear",
+                            "view_name": "front",
+                            "edge_candidates": sel_front["vertical_candidates"],
+                            "orientation_hint": _ORIENTATION_HINT_VERTICAL,
+                            "text_x": fb["x0"] - 32.0,
+                            "text_y": cy,
+                            "tol_sym": 0.20,
+                            "badge": default_badge,
+                            "tag_dx": 0.0,
+                            "tag_dy": 10.0,
+                        }
+                    )
+                if sel_front["arc_candidates"]:
+                    auto_ann.append(
+                        {
+                            "type": "associative_radial",
+                            "view_name": "front",
+                            "arc_candidates": sel_front["arc_candidates"],
+                            "orientation_hint": _ORIENTATION_HINT_NONE,
+                            "text_x": fb["x1"] + 8.0,
+                            "text_y": fb["y1"] + 46.0,
+                            "badge": feature_badge,
+                            "tag_dx": 18.0,
+                            "tag_dy": 0.0,
+                        }
+                    )
+                auto_titles.append({"text": "FRONT VIEW", "x": cx - 16.0, "y": fb["y0"] - title_gap, "height": 3.5})
+
+            if "right" in exact_boxes_used and "right" in view_mats:
+                rb = exact_boxes_used["right"]
+                sel_right = select_extreme_edges_for_view(edge_records, view_mats["right"])
+                cx = 0.5 * (rb["x0"] + rb["x1"])
+                if sel_right["horizontal_candidates"]:
+                    auto_ann.append(
+                        {
+                            "type": "associative_linear",
+                            "view_name": "right",
+                            "edge_candidates": sel_right["horizontal_candidates"],
+                            "orientation_hint": _ORIENTATION_HINT_HORIZONTAL,
+                            "text_x": cx,
+                            "text_y": rb["y1"] + 22.0,
+                            "tol_sym": 0.15,
+                            "badge": default_badge,
+                            "tag_dx": 0.0,
+                            "tag_dy": 10.0,
+                        }
+                    )
+                auto_titles.append({"text": "RIGHT VIEW", "x": cx - 15.0, "y": rb["y0"] - title_gap, "height": 3.5})
+
+            for vname, label, x_off, y_off in (
+                ("rear", "REAR VIEW", -15.0, title_gap),
+                ("bottom", "BOTTOM VIEW", -16.0, 20.0),
+                ("iso", "ISOMETRIC VIEW", -20.0, title_gap),
+            ):
+                if vname in exact_boxes_used:
+                    vb = exact_boxes_used[vname]
+                    vcx = 0.5 * (vb["x0"] + vb["x1"])
+                    auto_titles.append({"text": label, "x": vcx + x_off, "y": vb["y0"] - y_off, "height": 3.5})
+
+            annotations = auto_ann
+            if not view_titles:
+                view_titles = auto_titles
+        else:
+            auto_ann_cos, auto_titles_cos = _build_default_annotations_from_layout(
                 exact_boxes_used,
                 part_size,
                 default_badge=default_badge,
                 feature_badge=feature_badge,
             )
-            annotations = auto_ann
+            annotations = auto_ann_cos
             if not view_titles:
-                view_titles = auto_titles
+                view_titles = auto_titles_cos
 
     numbered = assign_dimension_ids(annotations, sheet_num=sheet_num)
     line_factory = win32com.client.Dispatch("pfcls.pfcLineDescriptor")
     ent_factory = win32com.client.Dispatch("pfcls.pfcDetailEntityInstructions")
 
     placed_items: list[dict[str, Any]] = []
+    associative_count = 0
+    cosmetic_count = 0
+
     for item in numbered:
         atype = str(item.get("type", "leader_callout")).strip().lower()
         dim_id = str(item["dim_id"])
         text = str(item.get("text", "")).strip()
         badge = item.get("badge")
         item_sym = item.get("symbol_name") or id_symbol_name
+
+        # Native model-associative linear/radial Creo drawing dimensions
+        if atype in ("associative_linear", "associative_radial") or (
+            associative and atype in ("horizontal_dim", "vertical_dim") and item.get("edge_ids")
+        ):
+            vname = str(item.get("view_name") or ("front" if "front" in view_objs else next(iter(view_objs), "")))
+            vobj = view_objs.get(vname)
+            if vobj is None:
+                placed_items.append(
+                    {"dim_id": dim_id, "type": atype, "view": vname, "associative": False, "error": "view_not_found"}
+                )
+                continue
+
+            tx = float(item.get("text_x", 0.0))
+            ty = float(item.get("text_y", 0.0))
+            hint = int(
+                item.get(
+                    "orientation_hint",
+                    _ORIENTATION_HINT_HORIZONTAL
+                    if atype == "horizontal_dim"
+                    else (_ORIENTATION_HINT_VERTICAL if atype == "vertical_dim" else _ORIENTATION_HINT_NONE),
+                )
+            )
+            tol_sym = item.get("tol_sym")
+            tol_plus = item.get("tol_plus")
+            tol_minus = item.get("tol_minus")
+            prefix = item.get("prefix")
+            suffix = item.get("suffix")
+
+            cand_id_lists: list[list[int]] = []
+            if item.get("edge_ids"):
+                cand_id_lists.append([int(eid) for eid in item["edge_ids"]])
+            elif atype == "associative_radial" and item.get("arc_candidates"):
+                for arc in item["arc_candidates"]:
+                    cand_id_lists.append([int(arc["id"])])
+            elif item.get("edge_candidates"):
+                for pair in item["edge_candidates"]:
+                    cand_id_lists.append([int(pair[0]), int(pair[1])])
+
+            dim_res: dict[str, Any] = {"ok": False, "associative": False, "error": "no_edge_candidates"}
+            used_edge_ids: list[int] = []
+            for id_list in cand_id_lists:
+                objs = [edge_map.get(eid) for eid in id_list]
+                if any(o is None for o in objs):
+                    continue
+                res = _create_associative_dimension(
+                    drw=drw,
+                    win32com=win32com,
+                    view=vobj,
+                    items=objs,
+                    text_x=tx,
+                    text_y=ty,
+                    orientation_hint=hint,
+                    tol_sym=tol_sym,
+                    tol_plus=tol_plus,
+                    tol_minus=tol_minus,
+                    prefix=prefix,
+                    suffix=suffix,
+                )
+                if res.get("ok"):
+                    dim_res = res
+                    used_edge_ids = id_list
+                    break
+                dim_res = res
+
+            if dim_res.get("ok"):
+                if dim_res.get("associative"):
+                    associative_count += 1
+                tag_dx = float(item.get("tag_dx", -26.0))
+                tag_dy = float(item.get("tag_dy", 0.0))
+                _place_id_tag_or_symbol(
+                    drw, win32com, sym_map, prompt_map, dim_id, tx + tag_dx, ty + tag_dy, item_sym, id_prompts
+                )
+                if badge and str(badge).strip().upper() in sym_map:
+                    badge_dx = -11.0 if tag_dx < 0 else 11.0
+                    _place_symbol_non_interactive(
+                        drw, win32com, sym_map, prompt_map, str(badge), tx + tag_dx + badge_dx, ty + tag_dy, 3.2
+                    )
+                placed_items.append(
+                    {
+                        "dim_id": dim_id,
+                        "type": atype,
+                        "view": vname,
+                        "edge_ids": used_edge_ids,
+                        "associative": bool(dim_res.get("associative")),
+                        "symbol": dim_res.get("symbol"),
+                        "dim_value": dim_res.get("dim_value"),
+                        "creo_id": dim_res.get("creo_id"),
+                        "badge": badge,
+                    }
+                )
+            else:
+                placed_items.append(
+                    {
+                        "dim_id": dim_id,
+                        "type": atype,
+                        "view": vname,
+                        "associative": False,
+                        "error": dim_res.get("error"),
+                        "badge": badge,
+                    }
+                )
+            continue
 
         if atype == "horizontal_dim":
             x1 = float(item["x1"])
@@ -1285,6 +1924,8 @@ def handle_annotate_drawing(
             _place_id_tag_or_symbol(drw, win32com, sym_map, prompt_map, dim_id, cx - 22.0, ty + 1.5, item_sym, id_prompts)
             if badge and str(badge).strip().upper() in sym_map:
                 _place_symbol_non_interactive(drw, win32com, sym_map, prompt_map, str(badge), cx - 33.0, ty + 1.5, 3.2)
+            cosmetic_count += 1
+            placed_items.append({"dim_id": dim_id, "type": atype, "text": text, "badge": badge, "associative": False})
 
         elif atype == "vertical_dim":
             y1 = float(item["y1"])
@@ -1304,6 +1945,8 @@ def handle_annotate_drawing(
             _place_id_tag_or_symbol(drw, win32com, sym_map, prompt_map, dim_id, tx - 12.0, cy, item_sym, id_prompts)
             if badge and str(badge).strip().upper() in sym_map:
                 _place_symbol_non_interactive(drw, win32com, sym_map, prompt_map, str(badge), tx - 23.0, cy, 3.2)
+            cosmetic_count += 1
+            placed_items.append({"dim_id": dim_id, "type": atype, "text": text, "badge": badge, "associative": False})
 
         else:  # leader_callout
             tip_x = float(item["tip_x"])
@@ -1331,8 +1974,8 @@ def handle_annotate_drawing(
             if lines:
                 _add_note(drw, win32com, lines, txt_x, knee_y - 1.5, 3.4)
             _place_id_tag_or_symbol(drw, win32com, sym_map, prompt_map, dim_id, sym_x, knee_y, item_sym, id_prompts)
-
-        placed_items.append({"dim_id": dim_id, "type": atype, "text": text, "badge": badge})
+            cosmetic_count += 1
+            placed_items.append({"dim_id": dim_id, "type": atype, "text": text, "badge": badge, "associative": False})
 
     for title in view_titles:
         t_text = str(title.get("text", "")).strip()
@@ -1360,6 +2003,9 @@ def handle_annotate_drawing(
         "ok": True,
         "action": "annotate_drawing",
         "drawing": model_summary_fn(drw),
+        "associative": associative,
+        "associative_count": associative_count,
+        "cosmetic_count": cosmetic_count,
         "exact_view_boxes": exact_boxes_used,
         "id_symbol_used": id_symbol_name,
         "annotations_placed": placed_items,
@@ -1382,5 +2028,6 @@ __all__ = [
     "handle_show_model_annotations",
     "handle_windchill_info",
     "sanitize_creo_name",
+    "select_extreme_edges_for_view",
     "strip_creo_version_suffix",
 ]
