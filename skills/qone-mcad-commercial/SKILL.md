@@ -23,6 +23,7 @@ Use this skill when the user requests a commercial desktop or cloud MCAD suite (
 - `windchill_info`: Inspect authenticated Windchill servers, active workspace, and Creo config options (`pro_format_dir`, `pro_symbol_dir`, `template_drawing`, `start_model_dir`).
 - `retrieve_model`: Read-only retrieve a local file (auto-stripping `.1`/`.2` version suffix) or Windchill path (`wtpub://<server_alias>/...` or `wtws://<server_alias>/...`).
 - `list_models` / `get_model_info`: Inspect loaded models, bounding box, mass/volume, parameters, and features (indexed into `qone_query_model_db`).
+- `get_material` / `set_material` / `run_macro`: Read/assign part material & principal unit system or execute Creo mapkey macros (`Session.RunMacro`) for live Creo Simulate handoff.
 - `import_step` / `assemble_component`: Import `.step` as native `.prt`/`.asm` and assemble into an active `.asm`.
 - `export_step`: Export AP214/AP242 `.step`, run `qone_check_step`, and optionally push to Q-One Desktop via `drawing_id`.
 - `export_pdf`: Silently export `.drw`/model to `.pdf` (`launch_viewer=False`, `color_depth="mono"` by default so dark-theme edges never render white-on-white).

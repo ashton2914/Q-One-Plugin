@@ -39,6 +39,9 @@ SUPPORTED_CREO_ACTIONS: tuple[str, ...] = (
     "export_step",
     "export_pdf",
     "capture_viewport",
+    "get_material",
+    "set_material",
+    "run_macro",
     "execute_python",
 )
 

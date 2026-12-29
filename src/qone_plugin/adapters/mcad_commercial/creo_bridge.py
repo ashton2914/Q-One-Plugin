@@ -610,6 +610,102 @@ def _dispatch_with_session(
             "size_bytes": out_path.stat().st_size if out_path.is_file() else 0,
         }
 
+    if action == "get_material":
+        model = _find_model(session, payload.get("model_name"))
+        if model is None:
+            return {
+                "ok": False,
+                "error": "model_not_found",
+                "message": "No active or named Creo part available for get_material.",
+            }
+        cur_mat = _safe_attr(model, "CurrentMaterial")
+        cur_info = None
+        if cur_mat is not None:
+            cur_info = {
+                "name": _safe_attr(cur_mat, "Name"),
+                "description": _safe_attr(cur_mat, "Description"),
+                "structural_type": _safe_attr(cur_mat, "StructuralMaterialType"),
+                "thermal_type": _safe_attr(cur_mat, "ThermalMaterialType"),
+            }
+        mats: list[str] = []
+        mat_seq = _safe_call(getattr(model, "ListMaterials", None))
+        if mat_seq is not None:
+            for i in range(int(_safe_attr(mat_seq, "Count", 0) or 0)):
+                m_obj = mat_seq.Item(i)
+                m_name = _safe_attr(m_obj, "Name")
+                if m_name:
+                    mats.append(str(m_name))
+        unit_sys = _safe_call(getattr(model, "GetPrincipalUnits", None))
+        return {
+            "ok": True,
+            "action": action,
+            "model": _model_summary(model),
+            "current_material": cur_info,
+            "available_materials": mats,
+            "unit_system": _safe_attr(unit_sys, "Name") if unit_sys is not None else None,
+        }
+
+    if action == "set_material":
+        material_name = str(payload.get("material_name") or "").strip()
+        if not material_name:
+            return {
+                "ok": False,
+                "error": "missing_material_name",
+                "message": "Provide 'material_name' for set_material.",
+            }
+        model = _find_model(session, payload.get("model_name"))
+        if model is None:
+            return {
+                "ok": False,
+                "error": "model_not_found",
+                "message": "No active or named Creo part available for set_material.",
+            }
+        mat = _safe_call(getattr(model, "GetMaterial", None), material_name)
+        if mat is None:
+            mat = _safe_call(getattr(model, "RetrieveMaterial", None), material_name)
+        if mat is None and bool(payload.get("create_if_missing", False)):
+            mat = _safe_call(getattr(model, "CreateMaterial", None), material_name)
+        if mat is None:
+            return {
+                "ok": False,
+                "error": "material_not_found",
+                "message": f"Material {material_name!r} could not be retrieved or created in Creo.",
+            }
+        model.CurrentMaterial = mat
+        if payload.get("regenerate", True):
+            _safe_call(getattr(model, "Regenerate", None))
+        if payload.get("save", False):
+            _safe_call(getattr(model, "Save", None))
+        cur_mat = _safe_attr(model, "CurrentMaterial")
+        unit_sys = _safe_call(getattr(model, "GetPrincipalUnits", None))
+        return {
+            "ok": True,
+            "action": action,
+            "model": _model_summary(model),
+            "current_material": {
+                "name": _safe_attr(cur_mat, "Name") if cur_mat is not None else material_name,
+                "description": _safe_attr(cur_mat, "Description") if cur_mat is not None else None,
+            },
+            "unit_system": _safe_attr(unit_sys, "Name") if unit_sys is not None else None,
+        }
+
+    if action == "run_macro":
+        macro = payload.get("macro")
+        if not isinstance(macro, str) or not macro.strip():
+            return {
+                "ok": False,
+                "error": "missing_macro",
+                "message": "Provide non-empty Creo mapkey string 'macro' for run_macro.",
+            }
+        session.RunMacro(macro)
+        cur = _safe_attr(session, "CurrentModel")
+        return {
+            "ok": True,
+            "action": action,
+            "macro_executed": True,
+            "current_model": _model_summary(cur) if cur is not None else None,
+        }
+
     if action == "execute_python":
         script = payload.get("script")
         if not isinstance(script, str) or not script.strip():
