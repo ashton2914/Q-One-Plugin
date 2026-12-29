@@ -249,14 +249,16 @@ function Install-Antigravity {
     $PluginDir = Join-Path $HOME ".gemini/config/plugins/qone-plugin"
     Write-Log "Installing Antigravity plugin bundle to $PluginDir..."
     if ($DryRun) {
-        Write-Log "[dry-run] mkdir -p $PluginDir"
+        Write-Log "[dry-run] mkdir -p $PluginDir/assets"
         Write-Log "[dry-run] copy plugin.json -> $(Join-Path $PluginDir 'plugin.json')"
         Write-Log "[dry-run] copy README.md -> $(Join-Path $PluginDir 'README.md')"
+        Write-Log "[dry-run] copy assets/logo.svg -> $(Join-Path $PluginDir 'assets/logo.svg')"
     }
     else {
-        New-Item -ItemType Directory -Force -Path $PluginDir | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $PluginDir "assets") | Out-Null
         Copy-Item -Force (Join-Path $RepoRoot "clients/antigravity/plugin.json") (Join-Path $PluginDir "plugin.json")
         Copy-Item -Force (Join-Path $RepoRoot "README.md") (Join-Path $PluginDir "README.md")
+        Copy-Item -Force (Join-Path $RepoRoot "assets/logo.svg") (Join-Path $PluginDir "assets/logo.svg")
     }
     Merge-JsonServer -TargetFile (Join-Path $PluginDir "mcp_config.json") -RootKey "mcpServers" -IncludeType $false
     Copy-Skills -DestSkillsDir (Join-Path $PluginDir "skills")

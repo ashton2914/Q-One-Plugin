@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="assets/logo.svg" alt="Q-One-Plugin Logo" width="64" height="64" />
+</p>
+
 # Q-One-Plugin
 
 MIT-licensed companion MCP server, engineering adapter suite, and single-source skills for **Q-One Desktop** Draft Drawings.

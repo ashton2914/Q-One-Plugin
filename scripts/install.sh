@@ -295,9 +295,10 @@ install_claude() {
 install_antigravity() {
   local plugin_dir="${HOME}/.gemini/config/plugins/qone-plugin"
   log "Installing Antigravity plugin bundle to ${plugin_dir}..."
-  run_or_dry mkdir -p "${plugin_dir}"
+  run_or_dry mkdir -p "${plugin_dir}/assets"
   run_or_dry cp "${REPO_ROOT}/clients/antigravity/plugin.json" "${plugin_dir}/plugin.json"
   run_or_dry cp "${REPO_ROOT}/README.md" "${plugin_dir}/README.md"
+  run_or_dry cp "${REPO_ROOT}/assets/logo.svg" "${plugin_dir}/assets/logo.svg"
   merge_json_server "${plugin_dir}/mcp_config.json" "mcpServers" "0"
   copy_skills "${plugin_dir}/skills"
 }
