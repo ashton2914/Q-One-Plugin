@@ -332,11 +332,12 @@ def _handle_action(payload: dict[str, Any]) -> dict[str, Any]:
                 _safe_call(imported.Regenerate, None)
 
             if payload.get("display", True):
-                win = _safe_call(session.CreateModelWindow, imported)
+                win = _safe_call(getattr(session, "CreateModelWindow", None), imported)
                 if win is not None:
-                    _safe_call(imported.Display)
-                    _safe_call(win.Activate)
-                    _safe_call(win.Refit)
+                    _safe_call(getattr(imported, "Display", None))
+                    _safe_call(getattr(win, "Activate", None))
+                    _safe_call(getattr(win, "Repaint", None))
+                    _safe_call(getattr(win, "Refresh", None))
 
             saved = False
             if payload.get("save", False):
