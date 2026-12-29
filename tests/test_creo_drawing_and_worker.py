@@ -16,6 +16,7 @@ from qone_plugin.adapters.mcad_commercial.creo_drawing import (
     compute_drawing_layout,
     sanitize_creo_name,
     select_extreme_edges_for_view,
+    sheet_mm_to_screen,
     strip_creo_version_suffix,
 )
 from qone_plugin.adapters.mcad_commercial.creo_runner import (
@@ -73,19 +74,38 @@ def test_assign_dimension_ids_multi_sheet_and_collision_safe() -> None:
     assert [i["dim_id"] for i in out2] == ["201", "202"]
 
 
+def test_sheet_mm_to_screen_inverts_creo_dsize_transform() -> None:
+    tf = (0.8636, 0.0, -84.93125)
+    assert [round(v, 2) for v in sheet_mm_to_screen(0.0, 0.0, tf)] == [0.0, 98.35]
+    assert [round(v, 2) for v in sheet_mm_to_screen(863.6, 558.8, tf)] == [1000.0, 745.4]
+    assert [round(v, 2) for v in sheet_mm_to_screen(431.8, 279.4, tf)] == [500.0, 421.87]
+
+
 def test_compute_drawing_layout_centers_and_avoids_borders_and_title_block() -> None:
     # ANSI D-size (863.6 x 558.8 mm)
     layout_d = compute_drawing_layout(863.6, 558.8, (74.95, 152.45, 14.75))
     assert layout_d["scale"] >= 1.0
     uz = layout_d["usable_zone"]
-    for vname, ext in layout_d["view_extents"].items():
+    exts = layout_d["view_extents"]
+    for vname, ext in exts.items():
         assert ext["x0"] >= uz["x0"] - 1.0, f"{vname} left out of usable zone"
         assert ext["x1"] <= uz["x1"] + 1.0, f"{vname} right out of usable zone"
         assert ext["y0"] >= uz["y0"] - 1.0, f"{vname} bottom out of usable zone"
         assert ext["y1"] <= uz["y1"] + 1.0, f"{vname} top out of usable zone"
-    iso = layout_d["view_extents"]["iso"]
+    iso = exts["iso"]
     if iso["x1"] > 863.6 * 0.68:
         assert iso["y0"] >= 558.8 * 0.25
+
+    # Verify generous inter-view spacing and balanced centering
+    assert exts["right"]["x0"] - exts["front"]["x1"] >= 65.0
+    assert exts["rear"]["x0"] - exts["right"]["x1"] >= 65.0
+    assert exts["front"]["y0"] - exts["bottom"]["y1"] >= 60.0
+    left_margin = min(e["x0"] for e in exts.values()) - uz["x0"]
+    right_margin = uz["x1"] - max(e["x1"] for e in exts.values())
+    assert abs(left_margin - right_margin) <= max(left_margin, right_margin) * 0.15 + 1.0
+    bot_margin = min(e["y0"] for e in exts.values()) - uz["y0"]
+    top_margin = uz["y1"] - max(e["y1"] for e in exts.values())
+    assert abs(bot_margin - top_margin) <= max(bot_margin, top_margin) * 0.20 + 1.0
 
     # ANSI B-size (431.8 x 279.4 mm) picks a smaller scale automatically
     layout_b = compute_drawing_layout(431.8, 279.4, (74.95, 152.45, 14.75))

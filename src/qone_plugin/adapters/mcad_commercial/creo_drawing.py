@@ -103,6 +103,40 @@ def assign_dimension_ids(
     return result
 
 
+def sheet_mm_to_screen(
+    x_mm: float,
+    y_mm: float,
+    sheet_transform: tuple[float, float, float] = (1.0, 0.0, 0.0),
+) -> tuple[float, float]:
+    """Convert true sheet millimeters to Creo drawing screen coordinates.
+
+    ``drw.GetSheetTransform(sheet_num).Matrix`` maps screen -> mm via:
+    ``mm = scale * screen + t``. This helper computes the inverse:
+    ``screen = (mm - t) / scale``.
+    """
+    scale, tx, ty = float(sheet_transform[0]), float(sheet_transform[1]), float(sheet_transform[2])
+    if abs(scale) < 1e-9:
+        scale = 1.0
+    return ((float(x_mm) - tx) / scale, (float(y_mm) - ty) / scale)
+
+
+def _read_sheet_transform_params(drw: Any, sheet_num: int = 1) -> tuple[float, float, float]:
+    """Read ``(scale, tx, ty)`` from ``drw.GetSheetTransform(sheet_num).Matrix``."""
+    stf = _safe_call(getattr(drw, "GetSheetTransform", None), int(sheet_num))
+    mat_obj = _safe_attr(stf, "Matrix") if stf is not None else None
+    if mat_obj is None:
+        return (1.0, 0.0, 0.0)
+    try:
+        s = float(mat_obj.Item(0, 0))
+        if abs(s) < 1e-6:
+            s = 1.0
+        tx = float(mat_obj.Item(3, 0))
+        ty = float(mat_obj.Item(3, 1))
+        return (s, tx, ty)
+    except Exception:
+        return (1.0, 0.0, 0.0)
+
+
 def compute_drawing_layout(
     sheet_w: float,
     sheet_h: float,
@@ -110,11 +144,13 @@ def compute_drawing_layout(
     views: list[str] | None = None,
     scale: float | None = None,
 ) -> dict[str, Any]:
-    """Compute a centered, non-overlapping 2D drawing view layout for standard sheets.
+    """Compute a centered, generously spaced 2D drawing view layout in sheet mm.
 
     Excludes border margins, top-left notes, top-right revision table, and the
     bottom-right title block. Picks the largest standard engineering scale fitting inside
-    the usable zone (unless ``scale`` is explicitly provided).
+    the usable zone (unless ``scale`` is explicitly provided), expands inter-view gaps
+    when spare horizontal space is available, and centers the combined view block both
+    horizontally and vertically inside the usable zone.
     """
     sw = max(100.0, float(sheet_w))
     sh = max(80.0, float(sheet_h))
@@ -127,26 +163,27 @@ def compute_drawing_layout(
     if not requested:
         requested = list(DEFAULT_VIEWS)
 
-    # Usable zone excluding borders (25 mm), top-left notes, top-right rev table,
-    # and bottom-right title block (conservative bounding box).
-    margin = min(25.0, sw * 0.04, sh * 0.05)
-    usable_x0 = margin + 36.0  # Extra left room for vertical dimension text + ID tag
-    usable_x1 = sw - margin
-    usable_y0 = margin + 26.0
-    usable_y1 = min(sh - margin, sh * 0.86)
+    # Usable zone in true sheet mm excluding borders, top-left notes, top-right rev table,
+    # and bottom-right title block.
+    margin = max(20.0, min(30.0, sw * 0.035, sh * 0.045))
+    usable_x0 = margin + 45.0  # Extra left room for vertical dimension text + ID tag
+    usable_x1 = sw - margin - 12.0
+    usable_y0 = margin + 32.0  # Generous clearance below bottom view title
+    usable_y1 = sh - max(margin + 36.0, sh * 0.14)
 
     title_block_y_top = sh * 0.25
     title_block_x_left = sw * 0.68
 
-    dim_pad = 30.0
-    view_gap = 48.0
-    iso_gap = 56.0
+    dim_pad = 36.0
+    base_view_gap = max(68.0, min(95.0, (usable_x1 - usable_x0) * 0.085))
+    base_iso_gap = max(80.0, base_view_gap + 16.0)
+    bottom_gap = max(66.0, min(88.0, (usable_y1 - usable_y0) * 0.15))
 
     iso_factor = 0.82
     iso_unscaled_w = max(px, py, pz) * 0.92 * iso_factor + (px + pz) * 0.35
     iso_unscaled_h = max(px, py, pz) * 0.92 * iso_factor + (py + pz) * 0.45
 
-    def _layout_dims(sc: float) -> tuple[float, float, float, float, float]:
+    def _layout_dims(sc: float, vgap: float, igap: float) -> tuple[float, float, float, float, float]:
         iso_sc = round(sc * 0.85, 3) if sc >= 1.0 else sc
         main_w = 0.0
         parts_row: list[float] = []
@@ -157,10 +194,10 @@ def compute_drawing_layout(
         if "rear" in requested:
             parts_row.append(px * sc)
         if parts_row:
-            main_w += sum(parts_row) + view_gap * (len(parts_row) - 1)
+            main_w += sum(parts_row) + vgap * (len(parts_row) - 1)
         if "iso" in requested:
             if main_w > 0:
-                main_w += iso_gap
+                main_w += igap
             main_w += iso_unscaled_w * iso_sc
 
         total_w = main_w + 2.0 * dim_pad
@@ -168,7 +205,7 @@ def compute_drawing_layout(
             py * sc if any(v in requested for v in ("front", "right", "rear")) else 0.0,
             iso_unscaled_h * iso_sc if "iso" in requested else 0.0,
         )
-        bot_h = (pz * sc + 42.0) if "bottom" in requested else 0.0
+        bot_h = (pz * sc + bottom_gap) if "bottom" in requested else 0.0
         total_h = main_h + bot_h + (2.0 * dim_pad if bot_h == 0 else dim_pad + 20.0)
         return total_w, total_h, main_h, bot_h, iso_sc
 
@@ -180,28 +217,54 @@ def compute_drawing_layout(
     else:
         chosen_scale = STANDARD_SCALES[0]
         for cand in reversed(STANDARD_SCALES):
-            tw, th, _mh, _bh, _is = _layout_dims(cand)
+            tw, th, _mh, _bh, _is = _layout_dims(cand, base_view_gap, base_iso_gap)
             if tw <= avail_w and th <= avail_h:
                 chosen_scale = cand
                 break
 
-    total_w, total_h, main_h, _bot_h, iso_scale = _layout_dims(chosen_scale)
+    total_w, total_h, main_h, _bot_h, iso_scale = _layout_dims(
+        chosen_scale, base_view_gap, base_iso_gap
+    )
+
+    # Distribute a portion of spare horizontal space into inter-view gaps (capped at 110 mm)
+    # and split the remaining margin equally left and right for dead-center balance.
+    ortho_cols = sum(1 for v in ("front", "right", "rear") if v in requested)
+    n_ortho_gaps = max(0, ortho_cols - 1)
+    n_iso_gaps = 1 if ("iso" in requested and ortho_cols > 0) else 0
+    n_total_gaps = n_ortho_gaps + n_iso_gaps
+    view_gap = base_view_gap
+    iso_gap = base_iso_gap
+    extra_x = max(0.0, avail_w - total_w)
+    if n_total_gaps > 0 and extra_x > 0.0:
+        gap_budget = min(extra_x * 0.35, 35.0 * n_total_gaps)
+        per_gap = gap_budget / n_total_gaps
+        if n_ortho_gaps > 0:
+            view_gap = min(110.0, base_view_gap + per_gap)
+        if n_iso_gaps > 0:
+            iso_gap = min(110.0, base_iso_gap + per_gap)
+        total_w, total_h, main_h, _bot_h, iso_scale = _layout_dims(
+            chosen_scale, view_gap, iso_gap
+        )
 
     content_x0 = usable_x0 + max(0.0, (avail_w - total_w) / 2.0) + dim_pad
-    block_y0 = usable_y0 + max(0.0, (avail_h - total_h) / 2.0)
+
+    # Vertically center the combined (bottom + bottom_gap + main) block inside usable_y0..usable_y1.
     if "bottom" in requested:
-        cy_bottom = block_y0 + (pz * chosen_scale) / 2.0 + 20.0
-        cy_main = cy_bottom + (pz * chosen_scale) / 2.0 + 52.0 + main_h / 2.0
+        combined_h = pz * chosen_scale + bottom_gap + main_h
+        block_bottom = usable_y0 + max(0.0, (avail_h - combined_h) / 2.0)
+        cy_bottom = block_bottom + (pz * chosen_scale) / 2.0
+        cy_main = block_bottom + pz * chosen_scale + bottom_gap + main_h / 2.0
     else:
+        usable_cy = 0.5 * (usable_y0 + usable_y1)
         cy_bottom = 0.0
-        cy_main = block_y0 + dim_pad + main_h / 2.0
+        cy_main = usable_cy
 
     max_cy_main = usable_y1 - dim_pad - main_h / 2.0
     if cy_main > max_cy_main:
         shift = cy_main - max_cy_main
         cy_main -= shift
         if "bottom" in requested:
-            cy_bottom = max(usable_y0 + (pz * chosen_scale) / 2.0 + 8.0, cy_bottom - shift)
+            cy_bottom = max(usable_y0 + (pz * chosen_scale) / 2.0 + 4.0, cy_bottom - shift)
 
     view_specs: dict[str, dict[str, float]] = {}
     view_extents: dict[str, dict[str, float]] = {}
@@ -1457,6 +1520,8 @@ def handle_create_drawing(
     sheet_info = drw.GetSheetInfo(1)
     sheet_w = float(_safe_attr(sheet_info, "Width", 863.6))
     sheet_h = float(_safe_attr(sheet_info, "Height", 558.8))
+    sheet_tf = _read_sheet_transform_params(drw, 1)
+    s_scale, s_tx, s_ty = sheet_tf
 
     old_views = _safe_call(getattr(drw, "List2DViews", None))
     if old_views is not None:
@@ -1467,6 +1532,7 @@ def handle_create_drawing(
     part_size = _get_part_size(part)
     mid_x = 0.5 * (part_bbox[0][0] + part_bbox[1][0]) if part_bbox else 0.0
     mid_y = 0.5 * (part_bbox[0][1] + part_bbox[1][1]) if part_bbox else 0.0
+    mid_z = 0.5 * (part_bbox[0][2] + part_bbox[1][2]) if part_bbox else 0.0
 
     layout = compute_drawing_layout(
         sheet_w=sheet_w,
@@ -1505,40 +1571,45 @@ def handle_create_drawing(
 
     if "front" in v_specs:
         s = v_specs["front"]
-        vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"] - mid_x * s["scale"], s["cy"] - mid_y * s["scale"]), tf_front)
+        sx, sy = sheet_mm_to_screen(s["cx"] - mid_x * s["scale"], s["cy"] - mid_y * s["scale"], sheet_tf)
+        vi = gen_factory.Create(part, 1, _make_pt(win32com, sx, sy), tf_front)
         vi.Scale = float(s["scale"])
         v_front = drw.CreateView(vi)
         created_views["front"] = v_front
 
     if "right" in v_specs:
         s = v_specs["right"]
+        sx, sy = sheet_mm_to_screen(s["cx"] - mid_z * s["scale"], s["cy"] - mid_y * s["scale"], sheet_tf)
         if v_front is not None:
-            vi = proj_factory.Create(v_front, _make_pt(win32com, s["cx"], s["cy"] - mid_y * s["scale"]))
+            vi = proj_factory.Create(v_front, _make_pt(win32com, sx, sy))
             created_views["right"] = drw.CreateView(vi)
         else:
-            vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"], s["cy"] - mid_y * s["scale"]), tf_front)
+            vi = gen_factory.Create(part, 1, _make_pt(win32com, sx, sy), tf_front)
             vi.Scale = float(s["scale"])
             created_views["right"] = drw.CreateView(vi)
 
     if "bottom" in v_specs:
         s = v_specs["bottom"]
+        sx, sy = sheet_mm_to_screen(s["cx"] - mid_x * s["scale"], s["cy"], sheet_tf)
         if v_front is not None:
-            vi = proj_factory.Create(v_front, _make_pt(win32com, s["cx"] - mid_x * s["scale"], s["cy"]))
+            vi = proj_factory.Create(v_front, _make_pt(win32com, sx, sy))
             created_views["bottom"] = drw.CreateView(vi)
         else:
-            vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"] - mid_x * s["scale"], s["cy"]), tf_front)
+            vi = gen_factory.Create(part, 1, _make_pt(win32com, sx, sy), tf_front)
             vi.Scale = float(s["scale"])
             created_views["bottom"] = drw.CreateView(vi)
 
     if "rear" in v_specs:
         s = v_specs["rear"]
-        vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"] + mid_x * s["scale"], s["cy"] - mid_y * s["scale"]), tf_back)
+        sx, sy = sheet_mm_to_screen(s["cx"] + mid_x * s["scale"], s["cy"] - mid_y * s["scale"], sheet_tf)
+        vi = gen_factory.Create(part, 1, _make_pt(win32com, sx, sy), tf_back)
         vi.Scale = float(s["scale"])
         created_views["rear"] = drw.CreateView(vi)
 
     if "iso" in v_specs:
         s = v_specs["iso"]
-        vi = gen_factory.Create(part, 1, _make_pt(win32com, s["cx"], s["cy"]), tf_iso)
+        sx, sy = sheet_mm_to_screen(s["cx"], s["cy"], sheet_tf)
+        vi = gen_factory.Create(part, 1, _make_pt(win32com, sx, sy), tf_iso)
         vi.Scale = float(s["scale"])
         created_views["iso"] = drw.CreateView(vi)
 
@@ -1574,6 +1645,11 @@ def handle_create_drawing(
         "format_loaded": _safe_attr(frm, "FileName") if frm is not None else None,
         "template_used": template_name,
         "part_size_mm": [round(v, 3) for v in part_size],
+        "sheet_transform": {
+            "scale": round(s_scale, 6),
+            "tx": round(s_tx, 4),
+            "ty": round(s_ty, 4),
+        },
         "layout": layout,
         "exact_view_boxes": exact_boxes,
         "views_created": list(created_views.keys()),
@@ -1688,8 +1764,10 @@ def handle_annotate_drawing(
             exact_boxes_used = layout["view_extents"]
 
         if associative and edge_records:
+            s_scale, _s_tx, _s_ty = _read_sheet_transform_params(drw, sheet_num)
+            mm_to_scr = 1.0 / s_scale if abs(s_scale) > 1e-6 else 1.0
             auto_ann: list[dict[str, Any]] = []
-            title_gap = 28.0
+            title_gap = 28.0 * mm_to_scr
             auto_titles: list[dict[str, Any]] = []
 
             if "front" in exact_boxes_used and "front" in view_mats:
@@ -1705,11 +1783,11 @@ def handle_annotate_drawing(
                             "edge_candidates": sel_front["horizontal_candidates"],
                             "orientation_hint": _ORIENTATION_HINT_HORIZONTAL,
                             "text_x": cx,
-                            "text_y": fb["y1"] + 22.0,
+                            "text_y": fb["y1"] + 22.0 * mm_to_scr,
                             "tol_sym": 0.15,
                             "badge": default_badge,
                             "tag_dx": 0.0,
-                            "tag_dy": 10.0,
+                            "tag_dy": 10.0 * mm_to_scr,
                         }
                     )
                 if sel_front["vertical_candidates"]:
@@ -1719,12 +1797,12 @@ def handle_annotate_drawing(
                             "view_name": "front",
                             "edge_candidates": sel_front["vertical_candidates"],
                             "orientation_hint": _ORIENTATION_HINT_VERTICAL,
-                            "text_x": fb["x0"] - 32.0,
+                            "text_x": fb["x0"] - 32.0 * mm_to_scr,
                             "text_y": cy,
                             "tol_sym": 0.20,
                             "badge": default_badge,
                             "tag_dx": 0.0,
-                            "tag_dy": 10.0,
+                            "tag_dy": 10.0 * mm_to_scr,
                         }
                     )
                 if sel_front["arc_candidates"]:
@@ -1734,14 +1812,14 @@ def handle_annotate_drawing(
                             "view_name": "front",
                             "arc_candidates": sel_front["arc_candidates"],
                             "orientation_hint": _ORIENTATION_HINT_NONE,
-                            "text_x": fb["x1"] + 8.0,
-                            "text_y": fb["y1"] + 46.0,
+                            "text_x": fb["x1"] + 8.0 * mm_to_scr,
+                            "text_y": fb["y1"] + 46.0 * mm_to_scr,
                             "badge": feature_badge,
-                            "tag_dx": 18.0,
+                            "tag_dx": 18.0 * mm_to_scr,
                             "tag_dy": 0.0,
                         }
                     )
-                auto_titles.append({"text": "FRONT VIEW", "x": cx - 16.0, "y": fb["y0"] - title_gap, "height": 3.5})
+                auto_titles.append({"text": "FRONT VIEW", "x": cx - 16.0 * mm_to_scr, "y": fb["y0"] - title_gap, "height": 3.5})
 
             if "right" in exact_boxes_used and "right" in view_mats:
                 rb = exact_boxes_used["right"]
@@ -1755,19 +1833,19 @@ def handle_annotate_drawing(
                             "edge_candidates": sel_right["horizontal_candidates"],
                             "orientation_hint": _ORIENTATION_HINT_HORIZONTAL,
                             "text_x": cx,
-                            "text_y": rb["y1"] + 22.0,
+                            "text_y": rb["y1"] + 22.0 * mm_to_scr,
                             "tol_sym": 0.15,
                             "badge": default_badge,
                             "tag_dx": 0.0,
-                            "tag_dy": 10.0,
+                            "tag_dy": 10.0 * mm_to_scr,
                         }
                     )
-                auto_titles.append({"text": "RIGHT VIEW", "x": cx - 15.0, "y": rb["y0"] - title_gap, "height": 3.5})
+                auto_titles.append({"text": "RIGHT VIEW", "x": cx - 15.0 * mm_to_scr, "y": rb["y0"] - title_gap, "height": 3.5})
 
             for vname, label, x_off, y_off in (
-                ("rear", "REAR VIEW", -15.0, title_gap),
-                ("bottom", "BOTTOM VIEW", -16.0, 20.0),
-                ("iso", "ISOMETRIC VIEW", -20.0, title_gap),
+                ("rear", "REAR VIEW", -15.0 * mm_to_scr, title_gap),
+                ("bottom", "BOTTOM VIEW", -16.0 * mm_to_scr, 20.0 * mm_to_scr),
+                ("iso", "ISOMETRIC VIEW", -20.0 * mm_to_scr, title_gap),
             ):
                 if vname in exact_boxes_used:
                     vb = exact_boxes_used[vname]
@@ -2029,5 +2107,6 @@ __all__ = [
     "handle_windchill_info",
     "sanitize_creo_name",
     "select_extreme_edges_for_view",
+    "sheet_mm_to_screen",
     "strip_creo_version_suffix",
 ]
